@@ -26,6 +26,7 @@ struct SettingsView: View {
                 ForEach(TranscriptionEngine.allCases) { engine in
                     ModelRow(engine: engine, modelManager: modelManager)
                 }
+                CompiledModelCacheToggle()
             }
 
             Section("Recording Overlay") {
@@ -703,12 +704,49 @@ private struct OverlayStylePreview: View {
     }
 }
 
+// MARK: - Compiled Model Cache
+
+/// Keeps a copy of the compiled models, so a system cache purge does not force a
+/// recompilation (see `CompiledModelCache`).
+private struct CompiledModelCacheToggle: View {
+    @AppStorage(CompiledModelCache.defaultsKey) private var isEnabled = true
+    @State private var backupSize: Int64 = 0
+
+    var body: some View {
+        Toggle(isOn: $isEnabled) {
+            Text("Keep compiled models on disk")
+            Text("""
+                macOS deletes compiled models when disk space runs low, and the next recording \
+                then waits 15–30 s for them to be compiled again. A copy outside the system's \
+                reach lets them be restored at once.\(sizeNote)
+                """)
+        }
+        .onChange(of: isEnabled) { _, enabled in
+            Task {
+                await CompiledModelCacheGuard.shared.setEnabled(enabled)
+                await refreshSize()
+            }
+        }
+        .task { await refreshSize() }
+    }
+
+    private var sizeNote: String {
+        guard isEnabled, backupSize > 0 else { return "" }
+        return " Currently \(ByteCountFormatter.string(fromByteCount: backupSize, countStyle: .file))."
+    }
+
+    private func refreshSize() async {
+        backupSize = await CompiledModelCacheGuard.shared.backupSize()
+    }
+}
+
 // MARK: - Whisper Acceleration
 
 /// Sheet opened from the gear button next to Whisper in the model list.
 private struct WhisperAccelerationPanel: View {
     @ObservedObject var modelManager: ModelManager
     @AppStorage(WhisperAcceleration.defaultsKey) private var selection: WhisperAcceleration = .hybrid
+    @AppStorage(WhisperHoldDuration.defaultsKey) private var holdDuration: WhisperHoldDuration = .oneMinute
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -729,10 +767,29 @@ private struct WhisperAccelerationPanel: View {
                 }
             }
 
-            Text("Applies from the next recording. Whisper stays in memory for 60 s after each use, so dictation sessions start warm.")
+            Text("Applies from the next recording.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Picker("Keep in Memory", selection: $holdDuration) {
+                    ForEach(WhisperHoldDuration.allCases) { hold in
+                        Text(hold.title).tag(hold)
+                    }
+                }
+                .font(.headline)
+                .onChange(of: holdDuration) { _, hold in
+                    modelManager.setWhisperHoldDuration(hold)
+                }
+
+                Text("How long Whisper stays loaded after each use. A loaded model starts transcribing at once, at full speed; a released one is loaded again when recording starts, and a recording shorter than about 7 s then takes ~3 s instead of ~1 s. Uses about 0.5 GB of memory while loaded; released early when the system runs low on memory.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             Divider()
 

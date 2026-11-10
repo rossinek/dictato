@@ -129,6 +129,43 @@ enum WhisperAcceleration: String, CaseIterable, Identifiable {
     }
 }
 
+/// How long Whisper stays in memory after a transcription, a discarded recording or
+/// a switch to another mode (Settings → Whisper gear → Keep in Memory). A held model
+/// skips the load and the ~5 s GPU warm-up; it is still released under memory pressure.
+enum WhisperHoldDuration: String, CaseIterable, Identifiable {
+    case oneMinute
+    case fifteenMinutes
+    case oneHour
+    case always
+
+    static let defaultsKey = "whisperHoldDuration"
+
+    static var current: WhisperHoldDuration {
+        UserDefaults.standard.string(forKey: defaultsKey).flatMap(Self.init(rawValue:)) ?? .oneMinute
+    }
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .oneMinute: "1 minute"
+        case .fifteenMinutes: "15 minutes"
+        case .oneHour: "1 hour"
+        case .always: "Always"
+        }
+    }
+
+    /// nil = until memory pressure.
+    var duration: Duration? {
+        switch self {
+        case .oneMinute: .seconds(60)
+        case .fifteenMinutes: .seconds(15 * 60)
+        case .oneHour: .seconds(60 * 60)
+        case .always: nil
+        }
+    }
+}
+
 enum ModelStatus: Equatable {
     case notDownloaded
     case downloading(progress: Double?) // nil = indeterminate
@@ -247,6 +284,7 @@ class ModelManager: ObservableObject {
             // Discard instance — we only needed the compilation cache
             _ = kit
             log.info("WhisperKit model prewarmed")
+            Task { await CompiledModelCacheGuard.shared.scheduleBackUp() }
             // Fetch the speech detector now, so the first recording does not wait for it.
             loadSpeechDetector()
 
@@ -426,6 +464,7 @@ class ModelManager: ObservableObject {
             guard let modelFolder = whisperModelFolder ?? findWhisperModelFolder() else {
                 throw ModelError.modelFilesNotFound(.whisperKit)
             }
+            await CompiledModelCacheGuard.shared.restore()
             let start = CFAbsoluteTimeGetCurrent()
             let kit = try await WhisperKit(
                 WhisperKitConfig(
@@ -467,7 +506,10 @@ class ModelManager: ObservableObject {
                 ready after \(String(format: "%.2f", CFAbsoluteTimeGetCurrent() - start), privacy: .public) s
                 """)
             if acceleration == .hybrid {
+                // Backs up the compiled models once the GPU encoder is compiled too.
                 warmGPUEncoder(modelFolder: modelFolder)
+            } else {
+                await CompiledModelCacheGuard.shared.scheduleBackUp()
             }
         }
     }
@@ -522,6 +564,13 @@ class ModelManager: ObservableObject {
         releaseIdleWhisperIfOutdated()
     }
 
+    /// Applies a new hold duration to a model that is being held right now.
+    func setWhisperHoldDuration(_ hold: WhisperHoldDuration) {
+        UserDefaults.standard.set(hold.rawValue, forKey: WhisperHoldDuration.defaultsKey)
+        log.notice("Whisper: hold duration changed to \(hold.rawValue, privacy: .public)")
+        if whisperReleaseTask != nil { scheduleWhisperRelease() }
+    }
+
     private func releaseIdleWhisperIfOutdated() {
         guard whisperKit != nil, !isHeldWhisperCurrent, whisperReleaseTask != nil else { return }
         releaseWhisper()
@@ -534,10 +583,6 @@ class ModelManager: ObservableObject {
     }
 
     // MARK: - Whisper hold & GPU encoder
-
-    /// How long Whisper stays in memory after a transcription, a cancelled recording
-    /// or a switch to another mode, so the next dictation in a session starts warm.
-    private static let whisperHoldDuration: Duration = .seconds(60)
 
     private var whisperLoadTask: Task<Void, Error>?
     private var whisperLoadGeneration = 0
@@ -579,7 +624,10 @@ class ModelManager: ObservableObject {
                 log.error("Whisper: GPU encoder warm-up failed, staying on ANE: \(error)")
             }
             // A cancelled task may already have been replaced by a newer one.
-            if !Task.isCancelled { gpuEncoderTask = nil }
+            if !Task.isCancelled {
+                gpuEncoderTask = nil
+                await CompiledModelCacheGuard.shared.scheduleBackUp()
+            }
         }
     }
 
@@ -612,9 +660,13 @@ class ModelManager: ObservableObject {
         }
         whisperReleaseTask?.cancel()
         startMemoryPressureMonitoring()
-        log.notice("Whisper: holding in memory for \(String(describing: Self.whisperHoldDuration), privacy: .public)")
+        let hold = WhisperHoldDuration.current
+        log.notice("Whisper: holding in memory (\(hold.rawValue, privacy: .public))")
+        // The task also marks the model as idle; with no duration it ends at once and
+        // the model stays until memory pressure or a settings change.
         whisperReleaseTask = Task {
-            do { try await Task.sleep(for: Self.whisperHoldDuration) } catch { return }
+            guard let duration = hold.duration else { return }
+            do { try await Task.sleep(for: duration) } catch { return }
             log.notice("Whisper: hold expired")
             releaseWhisper()
         }
@@ -660,6 +712,7 @@ class ModelManager: ObservableObject {
         guard speechDetector == nil, speechDetectorTask == nil else { return }
         let directory = appSupportDirectory
         speechDetectorTask = Task {
+            await CompiledModelCacheGuard.shared.restore()
             let start = CFAbsoluteTimeGetCurrent()
             do {
                 // Silero's usual threshold (FluidAudio defaults to 0.85); on the test set it
@@ -694,9 +747,11 @@ class ModelManager: ObservableObject {
 
     private func loadFluidAudio(_ engine: TranscriptionEngine) async throws {
         let directory = parakeetDirectory(for: engine)
+        await CompiledModelCacheGuard.shared.restore()
         let models = try await AsrModels.load(from: directory, version: parakeetVersion(for: engine))
         let manager = AsrManager(config: .default)
         try await manager.loadModels(models)
+        await CompiledModelCacheGuard.shared.scheduleBackUp()
         try Task.checkCancellation()
         asrManager = manager
 
@@ -824,7 +879,7 @@ class ModelManager: ObservableObject {
         return text
     }
 
-    /// Whisper is not freed here: it is held for `whisperHoldDuration`, then released.
+    /// Whisper is not freed here: it is held for `WhisperHoldDuration.current`, then released.
     private func unload(_ engine: TranscriptionEngine) {
         switch engine {
         case .whisperKit:

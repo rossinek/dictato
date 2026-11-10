@@ -85,6 +85,18 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "5.9"
 
+  # Named to sort after "Dictascade": XcodeGen otherwise puts the Services group at the project root.
+  ModelCacheTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - ModelCacheTests
+      - Dictascade/Services/CompiledModelCache.swift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.9"
+
   PasteboardTests:
     type: bundle.unit-test
     platform: macOS
