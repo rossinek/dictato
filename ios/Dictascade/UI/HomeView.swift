@@ -578,11 +578,6 @@ struct ResultSheet: View {
                 .glassEffect(.regular.tint(.blue.opacity(0.15)).interactive())
                 .padding(.horizontal)
                 .padding(.bottom, 8)
-
-                if let recordingID = transcription.recordingID {
-                    RecordingActionButtons(recordingID: recordingID)
-                        .padding(.horizontal)
-                }
             }
             .padding()
             .navigationTitle("Transcription")

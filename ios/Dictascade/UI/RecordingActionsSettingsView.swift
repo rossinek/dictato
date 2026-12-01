@@ -1,13 +1,12 @@
 import SwiftUI
 
-/// Settings → After Recording: automatic transcription, the notification posted
-/// when a recording ends in the background, its buttons and what tapping it does.
-/// The same buttons are shown in the app when a recording ends in the foreground.
+/// Settings → After Recording. Every finished recording is transcribed right away.
 struct RecordingActionsSettingsView: View {
-    @ObservedObject private var store = RecordingActionsStore.shared
     @AppStorage(RecordingSounds.enabledKey) private var playsSounds = true
-    @AppStorage(AppState.autoTranscribeKey) private var autoTranscribe = true
-    @AppStorage(AppState.copyTranscriptKey) private var copyTranscript = false
+    @AppStorage(AppState.copyTranscriptKey) private var copyTranscript = true
+    @AppStorage(AppState.keepTranscriptKey) private var keepTranscript = true
+    @AppStorage(HeadsetStopControl.enabledKey) private var stopWithAirPods = true
+    @AppStorage(RecordingNotifications.transcriptReadyKey) private var notifyTranscriptReady = false
 
     var body: some View {
         Form {
@@ -18,85 +17,32 @@ struct RecordingActionsSettingsView: View {
             }
 
             Section {
-                Toggle("Transcribe Automatically", isOn: $autoTranscribe)
+                Toggle("Stop with AirPods", isOn: $stopWithAirPods)
+            } footer: {
+                Text("Press the stem of AirPods (or Beats with the mute gesture) to stop a recording, also when Dictascade isn't open. Records with voice processing (noise and echo suppression), which iOS requires for the gesture; turn off to record the raw microphone. Applies from the next recording.")
+            }
+
+            Section {
                 Toggle("Copy Transcript", isOn: $copyTranscript)
-                    .disabled(!autoTranscribe)
             } footer: {
-                Text("Every finished recording is transcribed right away, also when it was stopped from the lock screen. The audio is saved first: if iOS stops the app before the transcript is ready, the recording waits in History with a Transcribe button. Copy Transcript puts the text on the clipboard when it is ready.")
+                Text("Puts the transcript on the clipboard when you stop a recording in the Live Activity or in Dictascade, and when you tap a transcript on the lock screen. Both open Dictascade: iOS doesn't let apps in the background change the clipboard. To copy without leaving the app you are in, run a shortcut with Stop Recording and Copy to Clipboard from the Action Button, Back Tap or Control Center.")
             }
 
             Section {
-                Toggle("Notify When Recording Ends", isOn: $store.notifyWhenFinished)
+                Toggle("Show Transcript on Lock Screen", isOn: $keepTranscript)
             } footer: {
-                Text("Posted when a recording ends while Dictascade isn't open (stopped from the lock screen, Siri, Shortcuts or interrupted by a call), and updated with the transcript.")
+                Text("After a recording stopped outside Dictascade (Control Center, Siri, Shortcuts), its Live Activity stays on the lock screen with the beginning of the transcript for an hour. Tap it to copy. When off, it goes away once the transcript is ready.")
             }
 
             Section {
-                ActionKindPicker(action: $store.tapAction)
-                if store.tapAction.kind == .runShortcut {
-                    TextField("Shortcut name", text: $store.tapAction.shortcutName)
-                        .autocorrectionDisabled()
-                }
-            } header: {
-                Text("Tapping the Notification")
-            }
-
-            Section {
-                ForEach($store.buttons) { $action in
-                    VStack(alignment: .leading, spacing: 6) {
-                        ActionKindPicker(action: $action)
-                        TextField("Button title", text: $action.title)
-                            .foregroundStyle(.secondary)
-                        if action.kind == .runShortcut {
-                            TextField("Shortcut name", text: $action.shortcutName)
-                                .autocorrectionDisabled()
-                                .foregroundStyle(.secondary)
-                        }
+                Toggle("Notify When Transcript Is Ready", isOn: $notifyTranscriptReady)
+                    .onChange(of: notifyTranscriptReady) { _, on in
+                        if on { Task { await RecordingNotifications.shared.requestAuthorization() } }
                     }
-                    .padding(.vertical, 2)
-                }
-                .onDelete { store.buttons.remove(atOffsets: $0) }
-                .onMove { store.buttons.move(fromOffsets: $0, toOffset: $1) }
-
-                if store.buttons.count < RecordingActionsStore.maxButtons {
-                    Menu {
-                        ForEach(RecordingAction.Kind.allCases) { kind in
-                            Button(kind.defaultTitle, systemImage: kind.systemImage) {
-                                store.buttons.append(RecordingAction(kind: kind))
-                            }
-                        }
-                    } label: {
-                        Label("Add Button", systemImage: "plus")
-                    }
-                }
-            } header: {
-                Text("Buttons")
             } footer: {
-                Text("Run Shortcut passes the recording ID as text input; in the shortcut, use \"Get Recording\" with that ID to get the audio. Notification buttons unlock the device first; Copy Transcript and Delete Recording then run without opening Dictascade.")
+                Text("Posts a \"\(RecordingNotifications.transcriptReadyTitle)\" notification after each transcription. To run a shortcut afterwards, also on a locked iPhone: in Shortcuts, create an automation When a Notification Is Received from Dictascade with this title, and use Get Recording in it for the transcript.")
             }
         }
         .navigationTitle("After Recording")
-        .toolbar { EditButton() }
-    }
-}
-
-/// Picks an action's kind; the title follows unless it was edited.
-private struct ActionKindPicker: View {
-    @Binding var action: RecordingAction
-
-    var body: some View {
-        Picker("Action", selection: Binding(
-            get: { action.kind },
-            set: { kind in
-                if action.title == action.kind.defaultTitle || action.title.isEmpty {
-                    action.title = kind.defaultTitle
-                }
-                action.kind = kind
-            }
-        )) {
-            ForEach(RecordingAction.Kind.allCases) { kind in
-                Label(kind.defaultTitle, systemImage: kind.systemImage).tag(kind)
-            }
-        }
     }
 }

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Details of one recording: rename, mode, transcribe, resume, share, configured actions.
-/// Shown after an in-app stop that didn't transcribe, from a notification and from History.
+/// Details of one recording: rename, mode, transcribe, resume, share.
+/// Shown after an in-app stop that didn't transcribe, from the lock screen transcript and from History.
 struct RecordingSheet: View {
     let recordingID: UUID
     @ObservedObject var appState: AppState
@@ -83,10 +83,6 @@ struct RecordingSheet: View {
                     }
                     .padding(16)
                     .glassEffect(.clear, in: .rect(cornerRadius: 16))
-                }
-
-                if !recording.isActive {
-                    RecordingActionButtons(recordingID: recordingID)
                 }
 
                 if !recording.isActive && transcription == nil {
@@ -220,31 +216,6 @@ struct RecordingSheet: View {
                 try await appState.transcribeRecording(id: recordingID, mode: mode)
             } catch {
                 errorMessage = error.localizedDescription
-            }
-        }
-    }
-}
-
-/// Buttons for the actions configured in Settings → After Recording.
-struct RecordingActionButtons: View {
-    let recordingID: UUID
-    @ObservedObject private var store = RecordingActionsStore.shared
-
-    var body: some View {
-        let actions = store.buttons.filter(\.isUsable)
-        if !actions.isEmpty {
-            VStack(spacing: 8) {
-                ForEach(actions) { action in
-                    Button(role: action.kind == .deleteRecording ? .destructive : nil) {
-                        store.perform(action, recordingID: recordingID)
-                    } label: {
-                        Label(action.title, systemImage: action.kind.systemImage)
-                            .font(.body.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                    }
-                    .glassEffect(.regular.interactive())
-                }
             }
         }
     }

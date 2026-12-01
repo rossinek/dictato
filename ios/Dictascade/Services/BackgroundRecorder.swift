@@ -14,12 +14,10 @@ private let log = Logger(subsystem: "com.dictascade.app", category: "Recorder")
 final class BackgroundRecorder {
     enum RecorderError: LocalizedError {
         case noInput, converterUnavailable
-        /// `deniedInBackground`: iOS refused because the app is in the background
-        /// without a recording grant (no AudioRecordingIntent privilege).
-        case sessionActivation(String, deniedInBackground: Bool)
+        case sessionActivation(String)
         var errorDescription: String? {
             switch self {
-            case .sessionActivation(let reason, _): return reason
+            case .sessionActivation(let reason): return reason
             case .noInput: return "No microphone input is available"
             case .converterUnavailable: return "Cannot convert the microphone format"
             }
@@ -107,9 +105,17 @@ final class BackgroundRecorder {
     /// to ~2 s, then falls back to a mixable `.playAndRecord` session. Without a
     /// recording grant in the background both are refused (`cannotInterruptOthers`,
     /// `!pla`) and the intent continues in the foreground instead.
+    /// `.voiceChat` (voice processing: echo and noise suppression, automatic gain)
+    /// when Stop with AirPods is on: iOS delivers the AirPods mute gesture, which
+    /// stops the recording (HeadsetStopControl), only to a voice chat session.
+    /// Otherwise `.measurement` (raw input).
+    static var sessionMode: AVAudioSession.Mode {
+        HeadsetStopControl.isEnabled ? .voiceChat : .measurement
+    }
+
     private func activateSession(_ session: AVAudioSession) async throws {
         // .playAndRecord (not .record) so the start/stop tones can play.
-        try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        try session.setCategory(.playAndRecord, mode: Self.sessionMode, options: [.defaultToSpeaker, .allowBluetoothHFP])
         var lastError: NSError?
         let insufficientPriority = AVAudioSession.ErrorCode.insufficientPriority.rawValue
         let cannotInterruptOthers = AVAudioSession.ErrorCode.cannotInterruptOthers.rawValue
@@ -127,13 +133,12 @@ final class BackgroundRecorder {
             }
         }
         do {
-            try session.setCategory(.playAndRecord, mode: .measurement, options: [.mixWithOthers, .allowBluetoothHFP])
+            try session.setCategory(.playAndRecord, mode: Self.sessionMode, options: [.mixWithOthers, .allowBluetoothHFP])
             try session.setActive(true)
             log.notice("Session activated as mixable (fallback)")
         } catch let error as NSError {
             log.error("Mixable session activation failed: \(Self.describe(error), privacy: .public)")
-            let denied = (lastError?.code ?? error.code) == cannotInterruptOthers
-            throw RecorderError.sessionActivation(Self.describe(lastError ?? error), deniedInBackground: denied)
+            throw RecorderError.sessionActivation(Self.describe(lastError ?? error))
         }
     }
 

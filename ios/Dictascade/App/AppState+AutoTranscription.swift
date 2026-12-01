@@ -1,3 +1,4 @@
+import ActivityKit
 import BackgroundTasks
 import os
 import UIKit
@@ -12,15 +13,22 @@ private let log = Logger(subsystem: "com.dictascade.app", category: "AutoTranscr
 /// untranscribed with a Transcribe button in History, as before. To finish in
 /// the background, `TranscriptionKeepAlive` asks for background time right away.
 extension AppState {
-    static let autoTranscribeKey = "autoTranscribe"
-    static let copyTranscriptKey = "copyTranscriptAutomatically"
-
-    static var autoTranscribeEnabled: Bool {
-        UserDefaults.standard.object(forKey: autoTranscribeKey) as? Bool ?? true
-    }
+    /// Settings → After Recording → Copy Transcript: copy when the recording is
+    /// stopped from the Live Activity (or in the app) and when its transcript is
+    /// tapped on the lock screen. Both open the app, which is the only place iOS
+    /// lets it write the pasteboard.
+    static let copyTranscriptKey = "copyTranscript"
+    /// Settings → After Recording → Show Transcript on Lock Screen: after a
+    /// recording stopped in the background, the ended Live Activity keeps the
+    /// transcript on the lock screen; otherwise it goes away once transcribed.
+    static let keepTranscriptKey = "keepTranscriptOnLockScreen"
 
     static var copyTranscriptEnabled: Bool {
-        UserDefaults.standard.bool(forKey: copyTranscriptKey)
+        UserDefaults.standard.object(forKey: copyTranscriptKey) as? Bool ?? true
+    }
+
+    static var keepTranscriptEnabled: Bool {
+        UserDefaults.standard.object(forKey: keepTranscriptKey) as? Bool ?? true
     }
 
     /// Starts the automatic transcription of a recording that just ended. The task
@@ -28,7 +36,7 @@ extension AppState {
     /// exiting in the background); its value is nil when it didn't transcribe.
     @discardableResult
     func startAutoTranscription(of recording: Recording) -> Task<Transcription?, Never>? {
-        guard Self.autoTranscribeEnabled, recording.status == .finished,
+        guard recording.status == .finished,
               recording.transcriptionID == nil, autoTranscriptions[recording.id] == nil else { return nil }
         let id = recording.id
         let keepAlive = TranscriptionKeepAlive(recordingName: recording.name)
@@ -41,6 +49,12 @@ extension AppState {
                 }
             }
             let transcription = await self.autoTranscribe(recordingID: id)
+            await self.showTranscriptInLiveActivity(recordingID: id, transcription: transcription)
+            if let transcription {
+                await RecordingNotifications.shared.postTranscriptReady(
+                    recordingID: id, recordingName: self.recording(id: id)?.name ?? recording.name,
+                    text: transcription.postProcessedText ?? transcription.text)
+            }
             keepAlive.end(success: transcription != nil)
             return transcription
         }
@@ -64,9 +78,10 @@ extension AppState {
         do {
             let transcription = try await transcribeRecording(id: id)
             log.notice("Auto-transcription of \(id) done in \(String(format: "%.1f", Date.now.timeIntervalSince(start))) s")
-            if Self.copyTranscriptEnabled { copyToPasteboard(transcription) }
-            if UIApplication.shared.applicationState != .active {
-                await RecordingNotifications.shared.postTranscribed(recording, transcription: transcription)
+            // Only in the foreground: iOS refuses the pasteboard in the background
+            // (PBErrorDomain 11); there the lock screen transcript copies on tap.
+            if Self.copyTranscriptEnabled, UIApplication.shared.applicationState == .active {
+                copyToPasteboard(transcription)
             }
             return transcription
         } catch {
@@ -75,9 +90,74 @@ extension AppState {
         }
     }
 
-    func copyToPasteboard(_ transcription: Transcription) {
+    /// iOS refuses this in the background (PBErrorDomain 11, logged only by the
+    /// system), also to a Live Activity button and the widget extension.
+    /// Returns whether the clipboard changed (`changeCount` doesn't move when
+    /// iOS refuses the write).
+    @discardableResult
+    func copyToPasteboard(_ transcription: Transcription) -> Bool {
+        let before = UIPasteboard.general.changeCount
         UIPasteboard.general.string = transcription.postProcessedText ?? transcription.text
-        log.notice("Transcript copied to the clipboard (app state \(UIApplication.shared.applicationState.rawValue))")
+        let copied = UIPasteboard.general.changeCount != before
+        log.notice("Transcript copied: \(copied) (app state \(UIApplication.shared.applicationState.rawValue))")
+        return copied
+    }
+
+    // MARK: - Live Activity after the recording
+
+    private func liveActivities(for recordingID: UUID) -> [Activity<RecordingAttributes>] {
+        Activity<RecordingAttributes>.activities.filter { $0.attributes.recordingID == recordingID.uuidString }
+    }
+
+    /// The recording's Live Activity switches to "Transcribing…" instead of ending.
+    func showTranscribingInLiveActivity(_ recording: Recording) async {
+        guard let activity = recordingActivity else { return }
+        recordingActivity = nil
+        var state = activity.content.state
+        state.pausedAt = .now
+        state.phase = .transcribing
+        state.duration = recording.duration
+        await activity.update(.init(state: state, staleDate: nil))
+    }
+
+    /// Shows the beginning of the transcript and ends the activity, so it stays
+    /// on the lock screen only (an hour, or until tapped) — or ends it right away
+    /// when Show Transcript on Lock Screen is off or there is no transcript.
+    func showTranscriptInLiveActivity(recordingID: UUID, transcription: Transcription?) async {
+        for activity in liveActivities(for: recordingID) {
+            guard let transcription, Self.keepTranscriptEnabled else {
+                await activity.end(nil, dismissalPolicy: .immediate)
+                continue
+            }
+            var state = activity.content.state
+            state.phase = .transcribed
+            state.transcriptPreview = String((transcription.postProcessedText ?? transcription.text).prefix(240))
+            state.copiesOnTap = Self.copyTranscriptEnabled
+            await activity.end(.init(state: state, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(3600)))
+        }
+    }
+
+    /// The transcript on the lock screen was tapped (`dictascade://copy?id=`):
+    /// copies it, or shows the recording when Copy Transcript is off.
+    func openTranscriptFromLiveActivity(recordingID: UUID) async {
+        await waitUntilActive()
+        if Self.copyTranscriptEnabled,
+           let recording = recording(id: recordingID), let transcription = transcription(for: recording) {
+            copyToPasteboard(transcription)
+        } else {
+            presentedRecordingID = recordingID
+        }
+        for activity in liveActivities(for: recordingID) {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
+    }
+
+    /// A URL from the Live Activity arrives while the app is still becoming
+    /// active; the pasteboard and the foreground flow need it active.
+    func waitUntilActive() async {
+        for _ in 0..<30 where UIApplication.shared.applicationState != .active {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     /// Loads the model once; later callers wait for the same load.

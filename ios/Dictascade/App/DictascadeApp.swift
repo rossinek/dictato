@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        // Set before launch finishes so a notification tap that launched the app is delivered.
+        // Delegate before launch finishes (banners while the app is open).
         RecordingNotifications.shared.configure()
         return true
     }
@@ -46,7 +46,18 @@ struct DictascadeApp: App {
                             .queryItems?.first(where: { $0.name == "mode" })?.value
                         appState.pendingDeepLink = .record(mode: mode)
                     case "stop":
-                        Task { await appState.stopRecording(trigger: .inApp) }
+                        // Also the Live Activity's Stop button: transcribed in the
+                        // app, copied when Copy Transcript is on.
+                        Task {
+                            await appState.waitUntilActive()
+                            await appState.stopRecording(trigger: .inApp)
+                        }
+                    case "copy":
+                        // The transcript on the lock screen.
+                        let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                            .queryItems?.first(where: { $0.name == "id" })?.value
+                            .flatMap(UUID.init(uuidString:))
+                        if let id { Task { await appState.openTranscriptFromLiveActivity(recordingID: id) } }
                     default:
                         break
                     }

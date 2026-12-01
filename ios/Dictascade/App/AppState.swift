@@ -60,7 +60,9 @@ class AppState: ObservableObject {
     @Published var pendingDeepLink: DeepLink?
     @Published var audioLevels: [Float] = []
     @Published var recordings: [Recording] = []
-    @Published var activeRecordingID: UUID?
+    @Published var activeRecordingID: UUID? {
+        didSet { if activeRecordingID == nil { HeadsetStopControl.shared.deactivate() } }
+    }
     /// Recording whose details sheet is shown (after an in-app stop without transcription, or from history).
     @Published var presentedRecordingID: UUID?
     @Published var transcribingRecordingID: UUID?

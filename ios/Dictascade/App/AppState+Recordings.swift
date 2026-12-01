@@ -11,10 +11,11 @@ private let log = Logger(subsystem: "com.dictascade.app", category: "Recordings"
 /// captured; transcription is a separate step (`transcribeRecording`).
 extension AppState {
     enum StopTrigger {
-        /// The record button in the app: transcribe right away if the model is loaded.
+        /// The record button or the Live Activity's Stop (which opens the app):
+        /// transcribe right away with the result on screen if the model is loaded.
         case inApp
-        /// Live Activity, control, Siri/Shortcuts: no automatic transcription; a
-        /// notification is posted when the app isn't in the foreground.
+        /// Control, Siri, Shortcuts: transcribed automatically; in the background
+        /// the Live Activity shows the progress and then the transcript.
         case background
     }
 
@@ -100,6 +101,13 @@ extension AppState {
             // one when recording begins, or the system stops it), then capture. See
             // BackgroundRecorder.activate() for why the order matters.
             try await recorder.activate()
+            // Stopped while the session was still being activated (a second
+            // press of the control, a quick Siri stop): don't start capturing.
+            guard activeRecordingID == recording.id else {
+                log.notice("Recording stopped before capture began: \(recording.id)")
+                recorder.deactivateSession()
+                return self.recording(id: recording.id) ?? recording
+            }
             startLiveActivity(for: recording)
             try recorder.startCapture(fileURL: fileURL(for: recording))
         } catch {
@@ -121,7 +129,15 @@ extension AppState {
         isRecording = true
         isPaused = false
         log.notice("Recording started: \(recording.id), mode \(mode.name)")
+        activateHeadsetStop()
         return recording
+    }
+
+    /// The AirPods mute gesture stops the recording (see HeadsetStopControl).
+    private func activateHeadsetStop() {
+        HeadsetStopControl.shared.activate {
+            Task { await AppState.shared.stopRecording(trigger: .background) }
+        }
     }
 
     func pauseRecording() {
@@ -144,11 +160,13 @@ extension AppState {
         guard recordings[i].transcriptionID == nil else { throw RecordingError.alreadyTranscribed }
         guard recordings[i].status != .recording else { return }
 
-        if recordingActivity == nil { startLiveActivity(for: recordings[i]) }
+        let startsActivity = recordingActivity == nil
+        if startsActivity { startLiveActivity(for: recordings[i]) }
         do {
             try await recorder.start(fileURL: fileURL(for: recordings[i]))
         } catch {
             log.error("Resume failed: \(error.localizedDescription)")
+            if startsActivity { endLiveActivity() }
             throw RecordingError.startFailed(error.localizedDescription)
         }
         RecordingSounds.shared.playStart()
@@ -159,6 +177,7 @@ extension AppState {
         updateLiveActivity(for: recordings[i], pausedAt: nil)
         saveRecordings()
         log.notice("Recording resumed: \(id)")
+        activateHeadsetStop()
     }
 
     func togglePause() {
@@ -198,7 +217,13 @@ extension AppState {
         isPaused = false
         audioLevels = []
         saveRecordings()
-        endLiveActivity()
+        // Stopped in the background: the Live Activity stays, shows the transcription
+        // progress and then the transcript (see AppState+AutoTranscription.swift).
+        if UIApplication.shared.applicationState != .active {
+            await showTranscribingInLiveActivity(recording)
+        } else {
+            endLiveActivity()
+        }
         log.notice("Recording finished: \(recording.id), \(String(format: "%.1f", recording.duration)) s")
         if wasCapturing {
             await RecordingSounds.shared.playStop()
@@ -237,10 +262,9 @@ extension AppState {
         Task { await recordingDidEnd(recording, trigger: .background) }
     }
 
-    /// In the foreground: transcribe (record button) or show the recording with
-    /// the configured actions. Otherwise: post the "recording finished" notification.
-    /// A finished recording is transcribed automatically (not awaited here, so an
-    /// intent that stopped it returns right away).
+    /// In the foreground: transcribe (record button, Stop in the Live Activity) or
+    /// show the recording. A finished recording is transcribed automatically (not
+    /// awaited here, so an intent that stopped it returns right away).
     private func recordingDidEnd(_ recording: Recording, trigger: StopTrigger) async {
         if UIApplication.shared.applicationState == .active {
             if trigger == .inApp, recording.status == .finished, isModelLoaded {
@@ -251,11 +275,8 @@ extension AppState {
                 startAutoTranscription(of: recording)
             }
         } else {
-            // Registered before the notification is posted so the app doesn't exit
-            // in between. The notification goes out first: it is all there is if
-            // iOS doesn't let the transcription finish.
+            // Registered before the exit check so the app doesn't exit in between.
             startAutoTranscription(of: recording)
-            await RecordingNotifications.shared.postEnded(recording)
             exitWhenIdleInBackground()
         }
     }
@@ -267,10 +288,16 @@ extension AppState {
             defer {
                 isTranscribing = false
                 isPostProcessing = false
+                // Switched to another app while transcribing: the exit check
+                // gave up meanwhile.
+                if UIApplication.shared.applicationState == .background { exitWhenIdleInBackground() }
             }
             do {
                 let transcription = try await transcribeRecording(id: recordingID, showsProgress: true)
                 if Self.copyTranscriptEnabled { copyToPasteboard(transcription) }
+                await RecordingNotifications.shared.postTranscriptReady(
+                    recordingID: recordingID, recordingName: recording(id: recordingID)?.name ?? "",
+                    text: transcription.postProcessedText ?? transcription.text)
                 // Stopped from the recording sheet: it shows the transcript itself.
                 if presentedRecordingID == nil {
                     lastTranscriptionResult = transcription
@@ -325,9 +352,21 @@ extension AppState {
         defer { transcribingRecordingID = nil }
         log.info("Transcribing recording \(id): \(samples.count) samples, mode \(mode.name)")
 
-        let result = try await asrManager.transcribe(samples, source: .system)
+        let rawText: String
+        #if DEBUG
+        // Simulator testing: launch with `-mockTranscript "Some text"` to skip the
+        // model (the simulator records silence).
+        if let mock = UserDefaults.standard.string(forKey: "mockTranscript") {
+            try await Task.sleep(for: .seconds(1))
+            rawText = mock
+        } else {
+            rawText = try await asrManager.transcribe(samples, source: .system).text
+        }
+        #else
+        rawText = try await asrManager.transcribe(samples, source: .system).text
+        #endif
         try Task.checkCancellation()
-        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw TranscriptionError.emptyResult }
 
         var processedText: String?
@@ -390,21 +429,6 @@ extension AppState {
         saveRecordings()
     }
 
-    /// Deletes a recording with its audio and its transcription (the "Delete
-    /// Recording" action after a recording).
-    func deleteRecordingAndTranscription(id: UUID) {
-        guard id != activeRecordingID, let recording = recording(id: id) else { return }
-        autoTranscriptions[id]?.cancel()
-        if presentedRecordingID == id { presentedRecordingID = nil }
-        if let transcription = transcription(for: recording) {
-            deleteTranscription(id: transcription.id)
-        } else {
-            deleteRecording(id: id)
-        }
-        RecordingNotifications.shared.removeDelivered(recordingID: id)
-        log.notice("Recording deleted: \(id)")
-    }
-
     /// Deletes an untranscribed recording (a transcribed one goes with its transcription).
     func deleteRecording(id: UUID) {
         guard id != activeRecordingID, let i = recordings.firstIndex(where: { $0.id == id }) else { return }
@@ -462,8 +486,9 @@ extension AppState {
         }
         if changed { saveRecordings() }
 
-        // Live Activities left over from a killed process.
-        for activity in Activity<RecordingAttributes>.activities {
+        // Live Activities left over from a killed process (an ended one with a
+        // transcript isn't listed here and stays on the lock screen).
+        for activity in Activity<RecordingAttributes>.activities where activity.content.state.phase != .transcribed {
             Task { await activity.end(nil, dismissalPolicy: .immediate) }
         }
     }
@@ -481,6 +506,10 @@ extension AppState {
             modeName: recording.modeName ?? ""
         )
         let state = RecordingAttributes.ContentState(timerStart: Date.now.addingTimeInterval(-recording.duration), pausedAt: nil)
+        // Only one at a time: a previous recording's transcript goes away.
+        for activity in Activity<RecordingAttributes>.activities {
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        }
         do {
             recordingActivity = try Activity.request(attributes: attributes, content: .init(state: state, staleDate: nil), pushType: nil)
             log.notice("Live Activity started (app state \(UIApplication.shared.applicationState.rawValue))")

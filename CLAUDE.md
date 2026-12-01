@@ -155,14 +155,15 @@ xcodebuild -project Dictascade.xcodeproj -scheme Dictascade -destination 'generi
 - `AppState.swift` — `@MainActor` singleton (`AppState.shared`). Owns FluidAudio `AsrManager`, transcription history, modes. All state flows through here. The recording lifecycle lives in `AppState+Recordings.swift`.
 
 #### Recording & Transcription Flow (Voice Memos–style background recorder)
-1. Every start goes through `AppState.startRecording(modeID:name:)`: the record button, `dictascade://record`, Shortcuts (`StartRecordingIntent`, returns the recording), the Siri phrase (`RecordWithSiriIntent`, no parameters or result — with them Siri asks to unlock) and the Control Center / lock screen / Action Button control (`RecordControlIntent`, starts or stops). The model does not have to be loaded.
+1. Every start goes through `AppState.startRecording(modeID:name:)`: the record button, `dictascade://record`, Shortcuts and the Siri phrase (`StartRecordingIntent`, no parameters and no result — with either, Siri asks to unlock) and the Control Center / lock screen / Action Button control (`RecordControlIntent`, starts or stops). The model does not have to be loaded.
 2. A `Recording` (`recordings.json`) is saved first, then a Live Activity is started (an `AudioRecordingIntent` without one is stopped by the system), then `BackgroundRecorder` captures with `AVAudioEngine` (`.record` category, so other apps' playback interrupts us like Voice Memos) and converts to 16 kHz mono Int16.
 3. **No audio loss:** `CrashSafeWAVWriter` writes each tap buffer straight to `<id>.wav` with `write(2)` and refreshes the WAV header sizes every second; files use `.completeUntilFirstUserAuthentication` so writes work while locked. A recording still marked recording/paused at launch belongs to a killed process: `recoverInterruptedRecordings` repairs the header from the file length and marks it `interrupted` (tested: SIGKILL mid-recording keeps everything up to the last buffer).
 4. Interruptions (call, other audio, media reset) close the file and mark the recording `interrupted`; route changes rebuild the engine and keep writing. Pause, and "Continue Recording" on an interrupted recording, append to the same file.
-5. Stop (`stopRecording(trigger:)`, wrapped in `beginBackgroundTask`): in the foreground the record button transcribes right away (result sheet) if the model is loaded, other triggers open the recording sheet; in the background a local notification is posted (`RecordingNotifications`). A finished recording is then transcribed automatically (`AppState+AutoTranscription.swift`, Settings → After Recording → Transcribe Automatically, on by default): `TranscriptionKeepAlive` asks for a background task (~30 s) and a `BGContinuedProcessingTask` (`com.dictascade.app.transcription.*`; iOS may refuse it from the background, only logged), loads the model if needed (`ensureASRInitialized`), and replaces the notification with the transcript. Optional Copy Transcript puts it on the clipboard. The audio is saved before any of this, so if iOS suspends or ends the app the recording just stays untranscribed.
+5. Stop (`stopRecording(trigger:)`, wrapped in `beginBackgroundTask`): in the foreground the record button (and the Live Activity's Stop, which opens the app) transcribes right away (result sheet) if the model is loaded, other triggers open the recording sheet. Every finished recording is transcribed automatically (`AppState+AutoTranscription.swift`, no setting): `TranscriptionKeepAlive` asks for a background task (~30 s) and a `BGContinuedProcessingTask` (`com.dictascade.app.transcription.*`; iOS may refuse it from the background, only logged) and loads the model if needed (`ensureASRInitialized`). Settings → After Recording → Copy Transcript (on by default) copies only while the app is active: on a device iOS refuses pasteboard writes from the background, also to a `LiveActivityIntent` and to the widget extension (`PBErrorDomain` 11, logged as `Transcript copied: false`; the simulator allows them, so test this on a device). Copying without leaving the current app goes through Shortcuts (see Shortcuts). The audio is saved before any of this, so if iOS suspends or ends the app the recording just stays untranscribed.
 6. `transcribeRecording(id:mode:)` runs Parakeet (+ LLM post-processing by the recording's mode, changeable until then), stores a `Transcription` with `recordingID` and links it back. Recordings without a transcription are listed in History with a Transcribe button and are kept forever; audio of transcribed ones is kept for the 5 newest.
-7. Live Activity / Dynamic Island (`DictascadeWidget`): name, `Text(timerInterval:pauseTime:)` timer, decorative waveform, round stop button (`StopRecordingActivityIntent`, a `LiveActivityIntent` running in the app). Intents shared with the widget extension live in `Shared/` and do their work only in the app (`#if !WIDGET_EXTENSION`).
-8. After Recording (Settings): notification on/off, the tap action and up to 4 notification buttons, each one of: Open Recording (tap default), Copy Transcript, Delete Recording (with its transcript), Open Recordings (History tab), Run Shortcut (`shortcuts://run-shortcut?name=X&input=text&text=<recordingID>`). Copy and Delete buttons use `.authenticationRequired` and run without opening the app; the others are `.foreground`. The same buttons are shown in the app when a recording ends in the foreground.
+7. Live Activity / Dynamic Island (`DictascadeWidget`): name, `Text(timerInterval:pauseTime:)` timer, decorative waveform, round stop button — a `Link` to `dictascade://stop`: it opens the app, which waits until active, stops (`.inApp`), transcribes, copies and ends the activity. After a stop in the background (control, Siri, Shortcuts) the activity shows `phase` `.transcribing`, then `.transcribed` (preview + copy badge) and is **ended** with `dismissalPolicy: .after(1 h)`, so it stays only on the lock screen (an ended activity leaves the Dynamic Island at once); Settings → Show Transcript on Lock Screen (`keepTranscriptOnLockScreen`, on by default) — off ends it as soon as the transcript is ready. Tapping it (`widgetURL` `dictascade://copy?id=<recordingID>`) opens the app, which copies (or shows the recording when Copy Transcript is off) and ends it. Intents shared with the widget extension live in `Shared/` and do their work only in the app (`#if !WIDGET_EXTENSION`).
+8. AirPods / Beats mute gesture (stem press) stops the recording, also in the background (`HeadsetStopControl`): iOS mutes the app input and posts `AVAudioApplication.inputMuteStateChangeNotification`; we unmute and stop (`.background` trigger). iOS delivers the gesture only to a `.voiceChat` session, so `BackgroundRecorder.sessionMode` is `.voiceChat` (voice processing) while Settings → After Recording → Stop with AirPods (`stopWithAirPods`, on by default) is on, `.measurement` (raw input) when off — with `.measurement` nothing arrived. `MPRemoteCommandCenter` Play/Pause never arrived (the app plays nothing, so it isn't Now Playing).
+9. Notifications: "Recording didn't start" (lock screen control refused, see below) and, with Settings → After Recording → Notify When Transcript Is Ready (`notifyTranscriptReady`, off by default), "Transcript ready" after every automatic transcription. It exists to run a shortcut after a stop on a locked phone: an iOS 27 Shortcuts automation "When a notification is received" from Dictascade filtered on the title runs while locked (tested with a Siri-started recording stopped by AirPods), and Get Recording in it returns the transcript. A shortcut that loops on Is Recording works from Control Center or the Shortcuts app, but Siri ends a shortcut that keeps waiting.
 
 #### Key Files
 ```
@@ -177,7 +178,7 @@ ios/Dictascade/
 │   ├── HomeView.swift            # Main screen: record button, mode pills, result sheet
 │   ├── HistoryView.swift         # Transcriptions + untranscribed recordings (Transcribe button)
 │   ├── RecordingSheet.swift      # Recording details: rename, mode, transcribe, continue, share, actions
-│   ├── RecordingActionsSettingsView.swift # Settings → After Recording
+│   ├── RecordingActionsSettingsView.swift # Settings → After Recording (sound, AirPods stop, copy, lock screen transcript, transcript notification)
 │   └── SettingsView.swift        # API keys, modes config, model picker
 ├── Models/
 │   ├── Recording.swift           # Recording metadata (id, name, date, duration, file, status, mode)
@@ -185,9 +186,9 @@ ios/Dictascade/
 │   └── TranscriptionMode.swift   # Mode definition (shared with macOS)
 ├── Services/
 │   ├── BackgroundRecorder.swift  # AVAudioEngine capture → 16 kHz Int16, interruptions, route changes
+│   ├── HeadsetStopControl.swift  # AirPods mute gesture stops the recording
 │   ├── CrashSafeWAVWriter.swift  # Streaming WAV writer + header repair after a crash
-│   ├── RecordingActions.swift    # Configurable after-recording actions (open, copy, delete, history, shortcut)
-│   ├── RecordingNotifications.swift # "Recording saved/interrupted" notification + delegate
+│   ├── RecordingNotifications.swift # "Recording didn't start" and "Transcript ready" notifications + delegate
 │   ├── LLMService.swift          # OpenAI/Groq post-processing (shared with macOS)
 │   └── PermissionsService.swift  # iOS microphone permission
 ├── Resources/
@@ -204,11 +205,13 @@ ios/Dictascade/
 - `dictascade://record?mode=email` — starts recording with specified mode (case-insensitive, `+`/`-`/`_` match spaces)
 
 #### Shortcuts
-- **Start Recording** (`AudioRecordingIntent`, runs on a locked device without opening the app) — optional Mode and Name; returns the `RecordingEntity` right away while it is still recording.
-- **Stop Recording** — returns the `RecordingEntity` (name, date, duration, status, mode, transcript, audio `IntentFile`); optional Transcribe toggle. On iOS it no longer returns text like the macOS intent of the same name.
-- **Get Latest Recording** / **Get Recording** (ID or name) — fail while the recording is still in progress.
-- **Transcribe Recording** — returns the text and stores it in History. **Transcribe Audio File** — accepts any audio file.
-- The model must have been loaded by opening the app for the transcribe actions.
+Five actions:
+- **Start Recording** (`AudioRecordingIntent`, runs on a locked device without opening the app) — no parameters and no result, so the Siri phrase uses it too (with either, Siri asks to unlock first). Selected mode; resumes a paused recording.
+- **Stop Recording** — stops, waits for the automatic transcription (or transcribes, loading the model if needed) and returns the transcript text. The recording stays in History.
+- **Is Recording** — `Bool`, also true while paused. Lets one shortcut toggle: Is Recording → Stop Recording → Copy to Clipboard, otherwise Start Recording.
+- **Get Recording** — by ID or name, the latest one when empty; returns the `RecordingEntity` (transcript, audio `IntentFile`, …). Waits for the automatic transcription (or transcribes when the process was ended before it finished). Fails while the recording is in progress.
+- **Transcribe Audio** — any audio file, returns the text.
+- Copy to clipboard goes through Shortcuts' own Copy to Clipboard action: iOS lets Shortcuts write the pasteboard when run from the Action Button, Back Tap, AssistiveTouch or a Control Center "Run Shortcut" control (Spokenly's Background Dictation relies on this), while our app and widget extension are refused in the background.
 - The Control Center control (widget extension, `RecordControl`) can also be assigned to the Action Button.
 
 #### Data Storage
@@ -223,8 +226,11 @@ ios/Dictascade/
 - The Live Activity Stop button asks to unlock even with `.alwaysAllowed`; also as an `AudioRecordingIntent`, with `RecordControlIntent`, and as a plain intent run in the widget extension (chronod requests the unlock before calling it). Pressing the lock screen control again stops without unlocking.
 - Start/stop tones (`RecordingSounds`, Settings → After Recording) play through the session, which is therefore `.playAndRecord`.
 
+#### Testing in the simulator
+Live Activity, Dynamic Island (long-press the island to expand), notifications and the recording flow work in the simulator. The DEBUG build skips Parakeet when launched with `xcrun simctl launch booted com.dictascade.app -mockTranscript "text"` (1 s delay, then the text). Not reproducible there: the background pasteboard refusal, `BGContinuedProcessingTask`, starting from the lock screen without unlocking, Shortcuts (no Shortcuts app, so no background stop; `xcrun simctl openurl booted "dictascade://copy?id=…"` exercises the lock screen tap).
+
 #### To verify on a real device
-A phone call mid-recording; how long `beginBackgroundTask` lasts after a lock-screen stop; notification buttons on a locked device (unlock, then the shortcut runs).
+A phone call mid-recording; how long `beginBackgroundTask` lasts after a lock-screen stop; the Live Activity Stop and transcript tap on a locked device (unlock, then the app copies).
 
 #### UI Design
 - iOS 26 Liquid Glass effects throughout (`.glassEffect()`, `GlassEffectContainer`)

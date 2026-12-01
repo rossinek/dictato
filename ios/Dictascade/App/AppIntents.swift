@@ -107,43 +107,14 @@ struct RecordingEntityQuery: EntityStringQuery {
 
 // LiveActivityIntent lets perform() start the Live Activity while the app is in the
 // background; without it ActivityKit refuses, and then iOS refuses the microphone.
+// Also the Siri phrase ("Start recording in Dictascade"): with parameters or a
+// returned value Siri asks to unlock first, so it has neither.
 struct StartRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Start Recording"
     static var description = IntentDescription(
-        "Starts recording in the background and returns the recording right away (it is still running). If a recording is already in progress, returns that one."
+        "Starts recording in the background with the selected mode. Resumes a paused recording; does nothing if one is already running."
     )
     // Runs on a locked device without opening the app (opening it would ask for Face ID).
-    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
-    // Background only: an intent that may continue in the foreground
-    // (`supportedModes` with `.foreground`) makes Siri ask to unlock first.
-
-    @Parameter(title: "Mode", description: "Mode used when the recording is transcribed. Defaults to the selected mode.")
-    var mode: ModeEntity?
-
-    @Parameter(title: "Name")
-    var name: String?
-
-    static var parameterSummary: some ParameterSummary {
-        Summary("Start recording") {
-            \.$mode
-            \.$name
-        }
-    }
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ReturnsValue<RecordingEntity> {
-        let modeID = mode.flatMap { UUID(uuidString: $0.id) }
-        let recording = try await AppState.shared.startRecording(modeID: modeID, name: name)
-        return .result(value: RecordingEntity(recording))
-    }
-}
-
-/// Siri phrase ("Start recording in Dictascade"): no parameters and no returned
-/// entity, like the lock screen control, so Siri can run it on a locked device.
-/// Shortcuts use StartRecordingIntent, which returns the recording.
-struct RecordWithSiriIntent: AudioRecordingIntent, LiveActivityIntent {
-    static var title: LocalizedStringResource = "Record"
-    static var description = IntentDescription("Starts a Dictascade recording in the background.")
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @MainActor
@@ -153,64 +124,63 @@ struct RecordWithSiriIntent: AudioRecordingIntent, LiveActivityIntent {
     }
 }
 
+/// Stops the recording and returns its transcript. Shortcuts copies it to the
+/// clipboard (Copy to Clipboard action): iOS refuses the pasteboard to the app
+/// in the background, but not to Shortcuts run from the Action Button, Back Tap
+/// or a Control Center Shortcut control.
 struct StopRecordingIntent: AppIntent {
     static var title: LocalizedStringResource = "Stop Recording"
     static var description = IntentDescription(
-        "Stops the recording in progress and returns it, including the audio file. Optionally transcribes it first (the model must have been loaded by opening Dictascade)."
+        "Stops the recording in progress, transcribes it and returns the transcript. The recording is kept in History."
     )
     static var openAppWhenRun = false
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
-    @Parameter(title: "Transcribe", default: false)
-    var transcribe: Bool
-
     @MainActor
-    func perform() async throws -> some IntentResult & ReturnsValue<RecordingEntity> {
-        AppState.shared.intentsInProgress += 1
-        defer { AppState.shared.intentsInProgress -= 1 }
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
         let state = AppState.shared
+        state.intentsInProgress += 1
+        defer { state.intentsInProgress -= 1 }
         guard let recording = await state.stopRecording(trigger: .background) else {
             throw AppState.RecordingError.notRecording
         }
-        if transcribe {
-            // Usually already running as the automatic transcription.
-            if await state.autoTranscriptions[recording.id]?.value == nil {
-                try await TranscribeRecordingIntent.ensureModelLoaded()
-                try await state.transcribeRecording(id: recording.id)
-            }
+        // Usually already running as the automatic transcription.
+        if let task = state.autoTranscriptions[recording.id], let t = await task.value {
+            return .result(value: t.postProcessedText ?? t.text)
         }
-        return .result(value: RecordingEntity(state.recording(id: recording.id) ?? recording))
+        if let stopped = state.recording(id: recording.id), let t = state.transcription(for: stopped) {
+            return .result(value: t.postProcessedText ?? t.text)
+        }
+        try await ensureModelLoaded()
+        let t = try await state.transcribeRecording(id: recording.id)
+        return .result(value: t.postProcessedText ?? t.text)
+    }
+}
+
+struct IsRecordingIntent: AppIntent {
+    static var title: LocalizedStringResource = "Is Recording"
+    static var description = IntentDescription("Returns whether a recording is in progress (also when paused).")
+    static var openAppWhenRun = false
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
+        .result(value: AppState.shared.activeRecording != nil)
     }
 }
 
 // MARK: - Get
 
-struct GetLatestRecordingIntent: AppIntent {
-    static var title: LocalizedStringResource = "Get Latest Recording"
-    static var description = IntentDescription("Returns the most recent recording with its audio file. Fails if it is still in progress.")
-    static var openAppWhenRun = false
-    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ReturnsValue<RecordingEntity> {
-        guard let recording = AppState.shared.recordings.max(by: { $0.date < $1.date }) else {
-            throw AppState.RecordingError.notFound
-        }
-        guard !recording.isActive else { throw AppState.RecordingError.inProgress }
-        return .result(value: RecordingEntity(recording))
-    }
-}
-
 struct GetRecordingIntent: AppIntent {
     static var title: LocalizedStringResource = "Get Recording"
     static var description = IntentDescription(
-        "Finds a recording by its ID (as passed by a notification action) or by name, and returns it with its audio file. Fails if it is still in progress."
+        "Returns a recording with its transcript and audio file: the one with this ID or name, or the latest one when empty. Waits for its transcription to finish (or transcribes it). Fails if it is still in progress."
     )
     static var openAppWhenRun = false
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
-    @Parameter(title: "ID or Name")
-    var query: String
+    @Parameter(title: "ID or Name", description: "Leave empty for the latest recording.")
+    var query: String?
 
     static var parameterSummary: some ParameterSummary {
         Summary("Get recording \(\.$query)")
@@ -219,9 +189,11 @@ struct GetRecordingIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<RecordingEntity> {
         let state = AppState.shared
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let match: Recording?
-        if let id = UUID(uuidString: trimmed) {
+        if trimmed.isEmpty {
+            match = state.recordings.max(by: { $0.date < $1.date })
+        } else if let id = UUID(uuidString: trimmed) {
             match = state.recording(id: id)
         } else {
             let byName = state.recordings.filter { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }
@@ -229,55 +201,35 @@ struct GetRecordingIntent: AppIntent {
         }
         guard let match else { throw AppState.RecordingError.notFound }
         guard !match.isActive else { throw AppState.RecordingError.inProgress }
-        return .result(value: RecordingEntity(match))
+        state.intentsInProgress += 1
+        defer { state.intentsInProgress -= 1 }
+        // A recording stopped a moment ago (AirPods, Live Activity) is usually
+        // still being transcribed automatically: wait for it, so a shortcut that
+        // polls Is Recording and then gets the recording receives the transcript.
+        if let task = state.autoTranscriptions[match.id] {
+            _ = await task.value
+        } else if match.status == .finished, state.transcription(for: match) == nil {
+            // The process was ended before the automatic transcription finished.
+            try await ensureModelLoaded()
+            _ = try await state.transcribeRecording(id: match.id)
+        }
+        return .result(value: RecordingEntity(state.recording(id: match.id) ?? match))
     }
 }
 
-// MARK: - Transcribe
-
-struct TranscribeRecordingIntent: AppIntent {
-    static var title: LocalizedStringResource = "Transcribe Recording"
-    static var description = IntentDescription(
-        "Transcribes a recording, saves the text in History and returns it. The model must have been loaded by opening Dictascade."
-    )
-    static var openAppWhenRun = false
-
-    @Parameter(title: "Recording")
-    var recording: RecordingEntity
-
-    @Parameter(title: "Mode", description: "Defaults to the recording's mode.")
-    var mode: ModeEntity?
-
-    static var parameterSummary: some ParameterSummary {
-        Summary("Transcribe \(\.$recording)") {
-            \.$mode
-        }
-    }
-
-    @MainActor
-    static func ensureModelLoaded() async throws {
-        let state = AppState.shared
-        await state.ensureASRInitialized()
-        guard state.isModelLoaded else { throw AppState.TranscriptionError.modelNotLoaded }
-    }
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        AppState.shared.intentsInProgress += 1
-        defer { AppState.shared.intentsInProgress -= 1 }
-        let state = AppState.shared
-        try await Self.ensureModelLoaded()
-        let transcriptionMode = mode.flatMap { m in state.modes.first { $0.id.uuidString == m.id } }
-        let t = try await state.transcribeRecording(id: recording.id, mode: transcriptionMode)
-        return .result(value: t.postProcessedText ?? t.text)
-    }
+/// Loads the model if needed (the process may have been launched by the intent).
+@MainActor
+private func ensureModelLoaded() async throws {
+    let state = AppState.shared
+    await state.ensureASRInitialized()
+    guard state.isModelLoaded else { throw AppState.TranscriptionError.modelNotLoaded }
 }
 
 // MARK: - Transcribe File Intent
 
 struct TranscribeFileIntent: AppIntent {
     static var title: LocalizedStringResource = "Transcribe Audio"
-    static var description: IntentDescription = "Transcribes an audio file and returns the text. The model must be loaded first by opening Dictascade."
+    static var description: IntentDescription = "Transcribes an audio file and returns the text."
     static var openAppWhenRun = false
 
     @Parameter(title: "Audio File", supportedContentTypes: [.audio])
@@ -292,14 +244,8 @@ struct TranscribeFileIntent: AppIntent {
         defer { AppState.shared.intentsInProgress -= 1 }
         let appState = AppState.shared
 
-        // In background mode we can't afford the time to download/compile the model.
-        // The user must have opened the app at least once so the model is cached.
-        if !appState.isModelLoaded {
-            await appState.initializeASR()
-        }
-        guard appState.isModelLoaded else {
-            throw AppState.TranscriptionError.modelNotLoaded
-        }
+        // Needs the model downloaded (in Settings); loading it takes a few seconds.
+        try await ensureModelLoaded()
 
         // Resolve the transcription mode
         let transcriptionMode: TranscriptionMode
@@ -354,7 +300,7 @@ struct ModeEntityQuery: EntityQuery {
 struct DictascadeShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
-            intent: RecordWithSiriIntent(),
+            intent: StartRecordingIntent(),
             phrases: [
                 "Start recording in \(.applicationName)",
                 "Start recording with \(.applicationName)",
@@ -372,14 +318,6 @@ struct DictascadeShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Stop Recording",
             systemImageName: "stop.fill"
-        )
-        AppShortcut(
-            intent: GetLatestRecordingIntent(),
-            phrases: [
-                "Get the latest recording from \(.applicationName)",
-            ],
-            shortTitle: "Latest Recording",
-            systemImageName: "waveform"
         )
         AppShortcut(
             intent: TranscribeFileIntent(),
