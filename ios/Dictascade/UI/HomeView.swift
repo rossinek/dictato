@@ -55,9 +55,12 @@ struct HomeView: View {
 
             Spacer()
 
+            // ZStack: the loading view and the controls cross-fade in place
+            // instead of pushing each other around while both are on screen.
+            ZStack {
             if !appState.isModelLoaded && !appState.isRecording && !appState.isPaused {
                 modelLoadingView
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(.offset(y: -24).combined(with: .opacity))
             } else if isLandscape {
                 HStack(spacing: 0) {
                     AudioVisualizerView(levels: appState.audioLevels)
@@ -82,6 +85,7 @@ struct HomeView: View {
                     modePills
                 }
                 .transition(.scale(scale: 1.2).combined(with: .opacity))
+            }
             }
 
             Spacer()
@@ -142,7 +146,46 @@ struct HomeView: View {
         }
     }
 
-    @State private var ringRotation: Double = 0
+    // MARK: - Model loading
+
+    /// Phase, caption and progress as shown. FluidAudio reports several phases within a
+    /// few dozen milliseconds when the models are cached; each shown status is
+    /// held for `minimumStatusDuration` so captions and icons don't flicker, and
+    /// the latest one is shown once that time has passed.
+    @State private var shownPhase: AppState.ModelLoadingPhase?
+    @State private var shownCaption: String?
+    @State private var shownFraction: Double?
+    @State private var lastStatusChange = Date.distantPast
+    @State private var pendingStatus: Task<Void, Never>?
+    private static let minimumStatusDuration: TimeInterval = 0.5
+    private static let statusAnimation: Animation = .smooth(duration: 0.45)
+
+    private var displayedPhase: AppState.ModelLoadingPhase { shownPhase ?? appState.modelLoadingPhase }
+    private var displayedCaption: String { shownCaption ?? appState.modelLoadingProgress }
+    private var displayedFraction: Double { shownFraction ?? appState.modelLoadingFraction }
+
+    private func scheduleStatusUpdate() {
+        pendingStatus?.cancel()
+        let wait = Self.minimumStatusDuration - Date.now.timeIntervalSince(lastStatusChange)
+        pendingStatus = Task { @MainActor in
+            if wait > 0 {
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled else { return }
+            }
+            let phase = appState.modelLoadingPhase
+            let caption = appState.modelLoadingProgress
+            let fraction = appState.modelLoadingFraction
+            guard phase != shownPhase || caption != shownCaption || fraction != shownFraction else { return }
+            // A new phase kind (icon, color, ring) gets the full transition;
+            // a caption within the same phase (file counts) just morphs.
+            withAnimation(Self.statusAnimation) {
+                shownPhase = phase
+                shownCaption = caption
+                shownFraction = fraction
+            }
+            lastStatusChange = .now
+        }
+    }
 
     private var modelLoadingView: some View {
         GlassEffectContainer {
@@ -151,6 +194,16 @@ struct HomeView: View {
                 loadingLabel
             }
         }
+        .onAppear {
+            shownPhase = appState.modelLoadingPhase
+            shownCaption = appState.modelLoadingProgress
+            shownFraction = appState.modelLoadingFraction
+            lastStatusChange = .now
+        }
+        .onChange(of: appState.modelLoadingPhase) { scheduleStatusUpdate() }
+        .onChange(of: appState.modelLoadingProgress) { scheduleStatusUpdate() }
+        .onChange(of: appState.modelLoadingFraction) { scheduleStatusUpdate() }
+        .onDisappear { pendingStatus?.cancel() }
     }
 
     private var loadingRing: some View {
@@ -159,73 +212,62 @@ struct HomeView: View {
             Circle()
                 .stroke(.primary.opacity(0.08), lineWidth: 3)
 
-            // Progress or spinning ring
-            if isIndeterminate {
-                Circle()
-                    .trim(from: 0, to: 0.3)
-                    .stroke(
-                        phaseColor.opacity(0.6),
-                        style: StrokeStyle(lineWidth: 3, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(ringRotation))
-                    .onAppear {
-                        withAnimation(.linear(duration: 1.2).repeatForever(autoreverses: false)) {
-                            ringRotation = 360
-                        }
-                    }
-            } else {
-                Circle()
-                    .trim(from: 0, to: appState.modelLoadingFraction)
-                    .stroke(
-                        phaseColor,
-                        style: StrokeStyle(lineWidth: 3, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-                    .animation(.easeInOut(duration: 0.4), value: appState.modelLoadingFraction)
-            }
+            // One arc for both states: spins while indeterminate, then settles
+            // at the top and grows to the progress.
+            LoadingArc(
+                fraction: displayedFraction,
+                isIndeterminate: isIndeterminate,
+                color: phaseColor
+            )
 
-            // Center icon
-            if case .downloading = appState.modelLoadingPhase {
-                LoopingArrowIcon(color: phaseColor)
-            } else {
-                Image(systemName: phaseIcon)
-                    .font(.system(size: 24, weight: .medium))
-                    .foregroundStyle(phaseColor)
-                    .contentTransition(.symbolEffect(.replace))
-                    .animation(.smooth, value: phaseIcon)
+            // Center icon: cross-fades with a blur when the phase kind changes.
+            ZStack {
+                if case .downloading = displayedPhase {
+                    LoopingArrowIcon(color: phaseColor)
+                } else {
+                    Image(systemName: phaseIcon)
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundStyle(phaseColor)
+                }
             }
+            .id(phaseIcon)
+            .transition(.blurReplace)
         }
         .frame(width: 80, height: 80)
         .clipShape(.circle)
         .glassEffect(.clear.tint(phaseColor.opacity(0.08)), in: .circle)
         .overlay {
-            if case .ready = appState.modelLoadingPhase {
+            if case .ready = displayedPhase {
                 SunburstView(color: .green)
             }
         }
     }
 
     private var loadingLabel: some View {
-        HStack(spacing: 6) {
-            Text(appState.modelLoadingProgress)
+        let percent = Int(displayedFraction * 100)
+        return HStack(spacing: 6) {
+            Text(displayedCaption)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
+                .contentTransition(.interpolate)
 
             if !isIndeterminate {
-                Text("\(Int(appState.modelLoadingFraction * 100))%")
+                Text("\(percent)%")
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.primary.opacity(0.5))
-                    .contentTransition(.numericText())
+                    .contentTransition(.numericText(value: Double(percent)))
+                    .transition(.blurReplace)
             }
         }
+        .lineLimit(1)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .glassEffect(.regular)
-        .animation(.default, value: appState.modelLoadingProgress)
+        .animation(Self.statusAnimation, value: percent)
     }
 
     private var phaseColor: Color {
-        switch appState.modelLoadingPhase {
+        switch displayedPhase {
         case .idle, .listing: return .secondary
         case .downloading: return .blue
         case .compiling: return .orange
@@ -237,7 +279,7 @@ struct HomeView: View {
     }
 
     private var phaseIcon: String {
-        switch appState.modelLoadingPhase {
+        switch displayedPhase {
         case .idle, .listing: return "sparkle"
         case .downloading: return "arrow.down"
         case .compiling: return "cpu"
@@ -249,7 +291,7 @@ struct HomeView: View {
     }
 
     private var isIndeterminate: Bool {
-        switch appState.modelLoadingPhase {
+        switch displayedPhase {
         case .idle, .listing: return true
         default: return false
         }
@@ -734,6 +776,62 @@ private struct SunburstView: View {
         .onAppear {
             withAnimation(.easeOut(duration: 0.6)) {
                 burst = true
+            }
+        }
+    }
+}
+
+// MARK: - Loading Arc
+
+/// The loading ring's arc. Indeterminate: a 30 % arc spinning at 300°/s.
+/// Determinate: an arc from the top to `fraction`. Switching keeps the arc on
+/// screen: the spin eases out to the top while the length animates.
+private struct LoadingArc: View {
+    let fraction: Double
+    let isIndeterminate: Bool
+    let color: Color
+
+    private static let degreesPerSecond = 300.0
+
+    /// Angle the arc rests at, or spins from since `spinStart`.
+    @State private var baseAngle = 0.0
+    @State private var spinStart: Date?
+
+    private func angle(at date: Date) -> Double {
+        guard let spinStart else { return baseAngle }
+        return baseAngle + date.timeIntervalSince(spinStart) * Self.degreesPerSecond
+    }
+
+    var body: some View {
+        TimelineView(.animation(paused: spinStart == nil)) { context in
+            Circle()
+                .trim(from: 0, to: isIndeterminate ? 0.3 : max(fraction, 0.005))
+                .stroke(
+                    color.opacity(isIndeterminate ? 0.6 : 1),
+                    style: StrokeStyle(lineWidth: 3, lineCap: .round)
+                )
+                .rotationEffect(.degrees(angle(at: context.date) - 90))
+        }
+        .animation(.smooth(duration: 0.5), value: fraction)
+        .animation(.smooth(duration: 0.6), value: isIndeterminate)
+        .onAppear {
+            if isIndeterminate { spinStart = .now }
+        }
+        .onChange(of: isIndeterminate) { _, spinning in
+            if spinning {
+                baseAngle = angle(at: .now)
+                spinStart = .now
+            } else {
+                // Continue forward to the next full turn (at least 90° away),
+                // decelerating from roughly the spin speed.
+                let current = angle(at: .now)
+                let target = ((current + 90) / 360).rounded(.up) * 360
+                let duration = min(max(2 * (target - current) / Self.degreesPerSecond, 0.5), 1.2)
+                baseAngle = current
+                spinStart = nil
+                withAnimation(.easeOut(duration: duration)) {
+                    baseAngle = target
+                }
             }
         }
     }
