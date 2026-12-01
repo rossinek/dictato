@@ -5,6 +5,7 @@ import SwiftUI
 /// the app when a recording ends in the foreground.
 struct RecordingActionsSettingsView: View {
     @ObservedObject private var store = RecordingActionsStore.shared
+    @AppStorage(RecordingSounds.enabledKey) private var playsSounds = true
 
     private var tapKind: Binding<RecordingAction.Kind> {
         Binding(
@@ -19,6 +20,12 @@ struct RecordingActionsSettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Toggle("Sound on Start and Stop", isOn: $playsSounds)
+            } footer: {
+                Text("A short tone when a recording starts and stops, also from the lock screen, the Action Button or Siri.")
+            }
+
             Section {
                 Toggle("Notify When Recording Ends", isOn: $store.notifyWhenFinished)
             } footer: {

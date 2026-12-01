@@ -21,6 +21,8 @@ extension AppState {
     enum RecordingError: LocalizedError {
         case microphoneDenied, notRecording, notFound, inProgress, alreadyTranscribed, anotherRecordingActive
         case startFailed(String)
+        /// iOS doesn't let the app start the microphone from the background here.
+        case backgroundStartDenied(String)
 
         var errorDescription: String? {
             switch self {
@@ -31,6 +33,7 @@ extension AppState {
             case .alreadyTranscribed: return "This recording is already transcribed and can't be extended"
             case .anotherRecordingActive: return "Another recording is in progress"
             case .startFailed(let reason): return "Could not start recording: \(reason)"
+            case .backgroundStartDenied(let reason): return "Could not start recording in the background: \(reason)"
             }
         }
     }
@@ -70,9 +73,9 @@ extension AppState {
 
     /// Starts a new recording, or returns the one in progress (resuming it if paused).
     @discardableResult
-    func startRecording(modeID: UUID? = nil, name: String? = nil) throws -> Recording {
+    func startRecording(modeID: UUID? = nil, name: String? = nil) async throws -> Recording {
         if let active = activeRecording {
-            if active.status == .paused { try resumeRecording(id: active.id) }
+            if active.status == .paused { try await resumeRecording(id: active.id) }
             return activeRecording ?? active
         }
         guard AVAudioApplication.shared.recordPermission != .denied else { throw RecordingError.microphoneDenied }
@@ -89,20 +92,31 @@ extension AppState {
         recordings.insert(recording, at: 0)
         saveRecordings()
 
-        // An AudioRecordingIntent must show a Live Activity right away, or the
-        // system stops the recording.
-        startLiveActivity(for: recording)
+        // Set before the (possibly retried) session activation so a second start
+        // meanwhile returns this recording instead of creating another.
+        activeRecordingID = recording.id
         do {
-            try recorder.start(fileURL: fileURL(for: recording))
+            // Session first, then the Live Activity (an AudioRecordingIntent must show
+            // one when recording begins, or the system stops it), then capture. See
+            // BackgroundRecorder.activate() for why the order matters.
+            try await recorder.activate()
+            startLiveActivity(for: recording)
+            try recorder.startCapture(fileURL: fileURL(for: recording))
         } catch {
-            log.error("Start failed: \(error.localizedDescription)")
+            log.error("Start failed: \(String(describing: error), privacy: .public)")
+            activeRecordingID = nil
             endLiveActivity()
             recordings.removeAll { $0.id == recording.id }
             try? FileManager.default.removeItem(at: fileURL(for: recording))
             saveRecordings()
+            // Refused in the background (session or engine): the intent can still
+            // continue in the foreground.
+            if UIApplication.shared.applicationState != .active {
+                throw RecordingError.backgroundStartDenied(BackgroundRecorder.describe(error as NSError))
+            }
             throw RecordingError.startFailed(error.localizedDescription)
         }
-        activeRecordingID = recording.id
+        RecordingSounds.shared.playStart()
         audioLevels = []
         isRecording = true
         isPaused = false
@@ -124,7 +138,7 @@ extension AppState {
 
     /// Resumes the paused recording, or continues an interrupted one from history
     /// (appending to its file).
-    func resumeRecording(id: UUID) throws {
+    func resumeRecording(id: UUID) async throws {
         guard let i = recordings.firstIndex(where: { $0.id == id }) else { throw RecordingError.notFound }
         if let activeRecordingID, activeRecordingID != id { throw RecordingError.anotherRecordingActive }
         guard recordings[i].transcriptionID == nil else { throw RecordingError.alreadyTranscribed }
@@ -132,11 +146,12 @@ extension AppState {
 
         if recordingActivity == nil { startLiveActivity(for: recordings[i]) }
         do {
-            try recorder.start(fileURL: fileURL(for: recordings[i]))
+            try await recorder.start(fileURL: fileURL(for: recordings[i]))
         } catch {
             log.error("Resume failed: \(error.localizedDescription)")
             throw RecordingError.startFailed(error.localizedDescription)
         }
+        RecordingSounds.shared.playStart()
         recordings[i].status = .recording
         activeRecordingID = id
         isRecording = true
@@ -149,7 +164,9 @@ extension AppState {
     func togglePause() {
         if isPaused {
             guard let activeRecordingID else { return }
-            do { try resumeRecording(id: activeRecordingID) } catch { log.error("\(error.localizedDescription)") }
+            Task {
+                do { try await resumeRecording(id: activeRecordingID) } catch { log.error("\(error.localizedDescription)") }
+            }
         } else {
             pauseRecording()
         }
@@ -170,8 +187,9 @@ extension AppState {
         }
         defer { UIApplication.shared.endBackgroundTask(taskID) }
 
-        if recorder.isRunning {
-            recordings[i].duration = recorder.stop()
+        let wasCapturing = recorder.isRunning
+        if wasCapturing {
+            recordings[i].duration = recorder.stop(deactivatesSession: false)
         }
         recordings[i].status = .finished
         let recording = recordings[i]
@@ -182,6 +200,10 @@ extension AppState {
         saveRecordings()
         endLiveActivity()
         log.notice("Recording finished: \(recording.id), \(String(format: "%.1f", recording.duration)) s")
+        if wasCapturing {
+            await RecordingSounds.shared.playStop()
+            recorder.deactivateSession()
+        }
 
         await recordingDidEnd(recording, trigger: trigger)
         return recording
@@ -226,6 +248,7 @@ extension AppState {
             }
         } else {
             await RecordingNotifications.shared.postEnded(recording)
+            exitWhenIdleInBackground()
         }
     }
 
@@ -436,8 +459,9 @@ extension AppState {
         let state = RecordingAttributes.ContentState(timerStart: Date.now.addingTimeInterval(-recording.duration), pausedAt: nil)
         do {
             recordingActivity = try Activity.request(attributes: attributes, content: .init(state: state, staleDate: nil), pushType: nil)
+            log.notice("Live Activity started (app state \(UIApplication.shared.applicationState.rawValue))")
         } catch {
-            log.error("Failed to start Live Activity: \(error.localizedDescription)")
+            log.error("Failed to start Live Activity: \(String(describing: error), privacy: .public)")
         }
     }
 

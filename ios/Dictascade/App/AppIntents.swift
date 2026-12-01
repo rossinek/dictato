@@ -105,13 +105,17 @@ struct RecordingEntityQuery: EntityStringQuery {
 
 // MARK: - Start / Stop
 
-struct StartRecordingIntent: AudioRecordingIntent {
+// LiveActivityIntent lets perform() start the Live Activity while the app is in the
+// background; without it ActivityKit refuses, and then iOS refuses the microphone.
+struct StartRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Start Recording"
     static var description = IntentDescription(
         "Starts recording in the background and returns the recording right away (it is still running). If a recording is already in progress, returns that one."
     )
     // Runs on a locked device without opening the app (opening it would ask for Face ID).
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
+    // Background only: an intent that may continue in the foreground
+    // (`supportedModes` with `.foreground`) makes Siri ask to unlock first.
 
     @Parameter(title: "Mode", description: "Mode used when the recording is transcribed. Defaults to the selected mode.")
     var mode: ModeEntity?
@@ -128,8 +132,24 @@ struct StartRecordingIntent: AudioRecordingIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<RecordingEntity> {
-        let recording = try AppState.shared.startRecording(modeID: mode.flatMap { UUID(uuidString: $0.id) }, name: name)
+        let modeID = mode.flatMap { UUID(uuidString: $0.id) }
+        let recording = try await AppState.shared.startRecording(modeID: modeID, name: name)
         return .result(value: RecordingEntity(recording))
+    }
+}
+
+/// Siri phrase ("Start recording in Dictascade"): no parameters and no returned
+/// entity, like the lock screen control, so Siri can run it on a locked device.
+/// Shortcuts use StartRecordingIntent, which returns the recording.
+struct RecordWithSiriIntent: AudioRecordingIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "Record"
+    static var description = IntentDescription("Starts a Dictascade recording in the background.")
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        _ = try await AppState.shared.startRecording()
+        return .result()
     }
 }
 
@@ -146,6 +166,8 @@ struct StopRecordingIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<RecordingEntity> {
+        AppState.shared.intentsInProgress += 1
+        defer { AppState.shared.intentsInProgress -= 1 }
         let state = AppState.shared
         guard let recording = await state.stopRecording(trigger: .background) else {
             throw AppState.RecordingError.notRecording
@@ -238,6 +260,8 @@ struct TranscribeRecordingIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        AppState.shared.intentsInProgress += 1
+        defer { AppState.shared.intentsInProgress -= 1 }
         let state = AppState.shared
         try await Self.ensureModelLoaded()
         let transcriptionMode = mode.flatMap { m in state.modes.first { $0.id.uuidString == m.id } }
@@ -261,6 +285,8 @@ struct TranscribeFileIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some ReturnsValue<String> {
+        AppState.shared.intentsInProgress += 1
+        defer { AppState.shared.intentsInProgress -= 1 }
         let appState = AppState.shared
 
         // In background mode we can't afford the time to download/compile the model.
@@ -325,7 +351,7 @@ struct ModeEntityQuery: EntityQuery {
 struct DictascadeShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
-            intent: StartRecordingIntent(),
+            intent: RecordWithSiriIntent(),
             phrases: [
                 "Start recording in \(.applicationName)",
                 "Start recording with \(.applicationName)",

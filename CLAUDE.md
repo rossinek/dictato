@@ -155,7 +155,7 @@ xcodebuild -project Dictascade.xcodeproj -scheme Dictascade -destination 'generi
 - `AppState.swift` — `@MainActor` singleton (`AppState.shared`). Owns FluidAudio `AsrManager`, transcription history, modes. All state flows through here. The recording lifecycle lives in `AppState+Recordings.swift`.
 
 #### Recording & Transcription Flow (Voice Memos–style background recorder)
-1. Every start goes through `AppState.startRecording(modeID:name:)`: the record button, `dictascade://record`, Siri/Shortcuts (`StartRecordingIntent`, an `AudioRecordingIntent`) and the Control Center / lock screen / Action Button control (`RecordControlIntent`, starts or stops). The model does not have to be loaded.
+1. Every start goes through `AppState.startRecording(modeID:name:)`: the record button, `dictascade://record`, Shortcuts (`StartRecordingIntent`, returns the recording), the Siri phrase (`RecordWithSiriIntent`, no parameters or result — with them Siri asks to unlock) and the Control Center / lock screen / Action Button control (`RecordControlIntent`, starts or stops). The model does not have to be loaded.
 2. A `Recording` (`recordings.json`) is saved first, then a Live Activity is started (an `AudioRecordingIntent` without one is stopped by the system), then `BackgroundRecorder` captures with `AVAudioEngine` (`.record` category, so other apps' playback interrupts us like Voice Memos) and converts to 16 kHz mono Int16.
 3. **No audio loss:** `CrashSafeWAVWriter` writes each tap buffer straight to `<id>.wav` with `write(2)` and refreshes the WAV header sizes every second; files use `.completeUntilFirstUserAuthentication` so writes work while locked. A recording still marked recording/paused at launch belongs to a killed process: `recoverInterruptedRecordings` repairs the header from the file length and marks it `interrupted` (tested: SIGKILL mid-recording keeps everything up to the last buffer).
 4. Interruptions (call, other audio, media reset) close the file and mark the recording `interrupted`; route changes rebuild the engine and keep writing. Pause, and "Continue Recording" on an interrupted recording, append to the same file.
@@ -215,8 +215,15 @@ ios/Dictascade/
 - **Transcription history:** `<AppSupport>/Dictascade/history.json`
 - **Recordings:** `<AppSupport>/Dictascade/recordings.json` (metadata) and `<AppSupport>/Dictascade/Recordings/<id>.wav` (16 kHz mono 16-bit, also older Float32 audio of transcriptions)
 
+#### Starting from the background (tested on iOS 26)
+- iOS lets an `AudioRecordingIntent` open the microphone from the background only when the intent **launches the process**. A process already alive in the background (suspended after use, or launched earlier by Siri waiting for an unlock) gets `!int` (`cannotInterruptOthers`, "can't stop others because it is in the background") for `.record` and `!pla` for a mixable session. A fresh process gets `!int` too but a mixable `.playAndRecord` session is accepted, so `BackgroundRecorder` falls back to it.
+- Therefore the app **exits when idle in the background** (`AppState+BackgroundExit.swift`): ~1 s after `didEnterBackground` or after a recording ends there; a process launched straight into the background waits 15 s first (Siri calls `perform()` ~5 s after launching the app). Busy = recording, transcribing, or a slow intent (`intentsInProgress`). Remaining race: an intent arriving in the ~1 s before the exit fails; the control then posts "Press the control again".
+- Order: session first, then the Live Activity, then the engine.
+- The Live Activity Stop button asks to unlock even with `.alwaysAllowed`; also as an `AudioRecordingIntent`, with `RecordControlIntent`, and as a plain intent run in the widget extension (chronod requests the unlock before calling it). Pressing the lock screen control again stops without unlocking.
+- Start/stop tones (`RecordingSounds`, Settings → After Recording) play through the session, which is therefore `.playAndRecord`.
+
 #### To verify on a real device
-Siri on the lock screen handing the microphone to the app; starting from the control / Action Button on a locked device (Live Activity appears, recording continues; `RecordControlIntent` must run in the app process, not the extension); a phone call mid-recording; how long `beginBackgroundTask` lasts after a lock-screen stop; notification buttons on a locked device (unlock, then the shortcut runs).
+A phone call mid-recording; how long `beginBackgroundTask` lasts after a lock-screen stop; notification buttons on a locked device (unlock, then the shortcut runs).
 
 #### UI Design
 - iOS 26 Liquid Glass effects throughout (`.glassEffect()`, `GlassEffectContainer`)

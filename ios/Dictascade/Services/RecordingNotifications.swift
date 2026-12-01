@@ -62,34 +62,55 @@ final class RecordingNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// A start from the lock screen control was refused (the process was already
+    /// alive in the background); it exits right after, so the next press works.
+    func postStartFailed() async {
+        let content = UNMutableNotificationContent()
+        content.title = "Recording didn't start"
+        content.body = "Press the control again."
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "startFailed", content: content, trigger: nil)
+        try? await center.add(request)
+    }
+
     // MARK: - UNUserNotificationCenterDelegate
+
+    // Completion-handler variants on purpose: with the async ones the system's
+    // completion runs off the main thread and UIKit aborts
+    // (-[UIApplication _performBlockAfterCATransactionCommitSynchronizes:]).
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        DispatchQueue.main.async { completionHandler([.banner, .list, .sound]) }
     }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
         let userInfo = response.notification.request.content.userInfo
-        guard let idString = userInfo[Self.recordingIDKey] as? String, let recordingID = UUID(uuidString: idString) else { return }
+        let recordingID = (userInfo[Self.recordingIDKey] as? String).flatMap(UUID.init(uuidString:))
         let actionID = response.actionIdentifier
-        await MainActor.run {
-            let store = RecordingActionsStore.shared
-            switch actionID {
-            case UNNotificationDefaultActionIdentifier:
-                store.perform(store.tapAction, recordingID: recordingID)
-            case UNNotificationDismissActionIdentifier:
-                break
-            default:
-                if let action = store.action(id: actionID) {
-                    store.perform(action, recordingID: recordingID)
-                } else {
-                    AppState.shared.presentedRecordingID = recordingID
+        DispatchQueue.main.async {
+            defer { completionHandler() }
+            guard let recordingID else { return }
+            MainActor.assumeIsolated {
+                let store = RecordingActionsStore.shared
+                switch actionID {
+                case UNNotificationDefaultActionIdentifier:
+                    store.perform(store.tapAction, recordingID: recordingID)
+                case UNNotificationDismissActionIdentifier:
+                    break
+                default:
+                    if let action = store.action(id: actionID) {
+                        store.perform(action, recordingID: recordingID)
+                    } else {
+                        AppState.shared.presentedRecordingID = recordingID
+                    }
                 }
             }
         }

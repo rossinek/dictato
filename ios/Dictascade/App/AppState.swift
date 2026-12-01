@@ -78,11 +78,14 @@ class AppState: ObservableObject {
     var transcriptionTask: Task<Void, Never>?
     var recordingActivity: Activity<RecordingAttributes>?
     let recorder = BackgroundRecorder()
+    /// See AppState+BackgroundExit.swift.
+    var backgroundExitTask: Task<Void, Never>?
+    var intentsInProgress = 0
 
     private let modeSync = ModeSync.shared
 
     private init() {
-        log.info("AppState initialized")
+        log.notice("AppState initialized (prewarm: \(ProcessInfo.processInfo.environment["ActivePrewarm"] ?? "-", privacy: .public), app state \(UIApplication.shared.applicationState.rawValue), protected data \(UIApplication.shared.isProtectedDataAvailable))")
         loadModes()
         setupModeSync()
         loadHistory()
@@ -90,6 +93,7 @@ class AppState: ObservableObject {
         recoverInterruptedRecordings()
         cleanupOldRecordings()
         setupRecorderCallbacks()
+        observeBackgroundExit()
     }
 
     private func setupModeSync() {

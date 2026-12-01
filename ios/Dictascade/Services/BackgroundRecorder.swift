@@ -7,15 +7,19 @@ private let log = Logger(subsystem: "com.dictascade.app", category: "Recorder")
 /// into a `CrashSafeWAVWriter`. Owned and driven from the main thread by `AppState`;
 /// the tap runs on the audio thread and touches only the writer and the converter.
 ///
-/// The session uses `.record` (not mixable), so another app starting playback
+/// The session uses `.playAndRecord` (not mixable), so another app starting playback
 /// interrupts the recording, like Voice Memos. An interruption closes the file
 /// and calls `onInterruption`; iOS does not allow restarting capture from the
 /// background, so resuming is left to the user in the app.
 final class BackgroundRecorder {
     enum RecorderError: LocalizedError {
         case noInput, converterUnavailable
+        /// `deniedInBackground`: iOS refused because the app is in the background
+        /// without a recording grant (no AudioRecordingIntent privilege).
+        case sessionActivation(String, deniedInBackground: Bool)
         var errorDescription: String? {
             switch self {
+            case .sessionActivation(let reason, _): return reason
             case .noInput: return "No microphone input is available"
             case .converterUnavailable: return "Cannot convert the microphone format"
             }
@@ -36,12 +40,31 @@ final class BackgroundRecorder {
     var duration: TimeInterval { writer?.durationSeconds ?? 0 }
 
     /// Starts capturing into `fileURL`, appending if the file already exists.
-    func start(fileURL: URL) throws {
+    func start(fileURL: URL) async throws {
+        try await activate()
+        try startCapture(fileURL: fileURL)
+    }
+
+    /// Activates the audio session without capturing anything yet. Started from an
+    /// intent in the background, this must happen before the Live Activity is
+    /// requested: the intent's launch holds a short foreground assertion that the
+    /// system drops once the Live Activity appears, after which activation is
+    /// refused (`cannotInterruptOthers`, then `!pla` for a mixable session).
+    func activate() async throws {
         stop()
+        try await activateSession(AVAudioSession.sharedInstance())
+    }
+
+    /// Starts the engine into `fileURL` on a session activated by `activate()`.
+    func startCapture(fileURL: URL) throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement)
-        try session.setActive(true)
-        let writer = try CrashSafeWAVWriter(url: fileURL)
+        let writer: CrashSafeWAVWriter
+        do {
+            writer = try CrashSafeWAVWriter(url: fileURL)
+        } catch {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            throw error
+        }
         self.writer = writer
         do {
             try startEngine(writer: writer)
@@ -56,8 +79,10 @@ final class BackgroundRecorder {
     }
 
     /// Stops capturing and closes the file. Returns the file's duration in seconds.
+    /// - Parameter deactivatesSession: false keeps the session active (to play the
+    ///   stop tone); call `deactivateSession()` afterwards.
     @discardableResult
-    func stop() -> TimeInterval {
+    func stop(deactivatesSession: Bool = true) -> TimeInterval {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         stopEngine()
@@ -65,10 +90,59 @@ final class BackgroundRecorder {
         if let writer {
             writer.close()
             self.writer = nil
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            if deactivatesSession { deactivateSession() }
             log.notice("Capture stopped: \(String(format: "%.1f", duration)) s")
         }
         return duration
+    }
+
+    func deactivateSession() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    // MARK: - Session
+
+    /// Activates a non-mixable `.playAndRecord` session (like Voice Memos), retrying
+    /// `insufficientPriority` (Siri or Shortcuts still holds the microphone) for up
+    /// to ~2 s, then falls back to a mixable `.playAndRecord` session. Without a
+    /// recording grant in the background both are refused (`cannotInterruptOthers`,
+    /// `!pla`) and the intent continues in the foreground instead.
+    private func activateSession(_ session: AVAudioSession) async throws {
+        // .playAndRecord (not .record) so the start/stop tones can play.
+        try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        var lastError: NSError?
+        let insufficientPriority = AVAudioSession.ErrorCode.insufficientPriority.rawValue
+        let cannotInterruptOthers = AVAudioSession.ErrorCode.cannotInterruptOthers.rawValue
+        for attempt in 1...12 {
+            do {
+                try session.setActive(true)
+                if attempt > 1 { log.notice("Session activated on attempt \(attempt)") }
+                return
+            } catch let error as NSError {
+                lastError = error
+                log.error("Session activation attempt \(attempt) failed: \(Self.describe(error), privacy: .public)")
+                let retry = error.code == insufficientPriority || (error.code == cannotInterruptOthers && attempt < 2)
+                guard retry else { break }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+        do {
+            try session.setCategory(.playAndRecord, mode: .measurement, options: [.mixWithOthers, .allowBluetoothHFP])
+            try session.setActive(true)
+            log.notice("Session activated as mixable (fallback)")
+        } catch let error as NSError {
+            log.error("Mixable session activation failed: \(Self.describe(error), privacy: .public)")
+            let denied = (lastError?.code ?? error.code) == cannotInterruptOthers
+            throw RecorderError.sessionActivation(Self.describe(lastError ?? error), deniedInBackground: denied)
+        }
+    }
+
+    /// "Session activation failed (!int, 560557684)".
+    static func describe(_ error: NSError) -> String {
+        let code = UInt32(truncatingIfNeeded: error.code)
+        let bytes = [24, 16, 8, 0].map { UInt8((code >> UInt32($0)) & 0xFF) }
+        let fourCC = bytes.allSatisfy({ $0 >= 32 && $0 < 127 }) ? String(bytes: bytes, encoding: .ascii) ?? "" : ""
+        return "\(error.localizedDescription) (\(fourCC.isEmpty ? "" : fourCC + ", ")\(error.code))"
     }
 
     // MARK: - Engine
@@ -90,6 +164,7 @@ final class BackgroundRecorder {
         do {
             try engine.start()
         } catch {
+            log.error("Engine start failed: \(Self.describe(error as NSError), privacy: .public)")
             input.removeTap(onBus: 0)
             throw error
         }

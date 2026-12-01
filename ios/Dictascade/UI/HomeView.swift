@@ -133,10 +133,12 @@ struct HomeView: View {
     @State private var startError: String?
 
     private func startRecording() {
-        do {
-            try appState.startRecording()
-        } catch {
-            startError = error.localizedDescription
+        Task {
+            do {
+                try await appState.startRecording()
+            } catch {
+                startError = error.localizedDescription
+            }
         }
     }
 

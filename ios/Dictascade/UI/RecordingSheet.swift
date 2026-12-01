@@ -195,10 +195,12 @@ struct RecordingSheet: View {
 
             if recording.status == .interrupted && transcription == nil {
                 Button {
-                    do {
-                        try appState.resumeRecording(id: recordingID)
-                    } catch {
-                        errorMessage = error.localizedDescription
+                    Task {
+                        do {
+                            try await appState.resumeRecording(id: recordingID)
+                        } catch {
+                            errorMessage = error.localizedDescription
+                        }
                     }
                 } label: {
                     Label("Continue Recording", systemImage: "record.circle")

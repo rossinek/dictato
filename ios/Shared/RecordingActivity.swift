@@ -21,6 +21,12 @@ struct RecordingAttributes: ActivityAttributes {
 }
 
 /// Stop button in the Live Activity and the Dynamic Island.
+///
+/// On a locked device iOS 26 asks to unlock before running it. Tried without
+/// success: adding AudioRecordingIntent, using the lock screen control's
+/// RecordControlIntent, and a plain AppIntent run in the widget extension
+/// (chronod requested the unlock before calling it there too). The lock screen
+/// control stops a recording without unlocking.
 struct StopRecordingActivityIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "Stop Recording"
     static var isDiscoverable = false
@@ -38,7 +44,7 @@ struct StopRecordingActivityIntent: LiveActivityIntent {
 
 /// Control Center / lock screen / Action Button control: starts a recording,
 /// or stops the one in progress.
-struct RecordControlIntent: AudioRecordingIntent {
+struct RecordControlIntent: AudioRecordingIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Record"
     static var description = IntentDescription("Starts a Dictascade recording, or stops the one in progress.")
     static var isDiscoverable = false
@@ -52,7 +58,12 @@ struct RecordControlIntent: AudioRecordingIntent {
         if await appState.activeRecording != nil {
             await appState.stopRecording(trigger: .background)
         } else {
-            _ = try await appState.startRecording()
+            do {
+                _ = try await appState.startRecording()
+            } catch AppState.RecordingError.backgroundStartDenied {
+                await RecordingNotifications.shared.postStartFailed()
+                await appState.exitWhenIdleInBackground()
+            }
         }
         #endif
         return .result()
