@@ -239,14 +239,22 @@ extension AppState {
 
     /// In the foreground: transcribe (record button) or show the recording with
     /// the configured actions. Otherwise: post the "recording finished" notification.
+    /// A finished recording is transcribed automatically (not awaited here, so an
+    /// intent that stopped it returns right away).
     private func recordingDidEnd(_ recording: Recording, trigger: StopTrigger) async {
         if UIApplication.shared.applicationState == .active {
             if trigger == .inApp, recording.status == .finished, isModelLoaded {
                 transcribeInApp(recordingID: recording.id)
             } else {
+                // The sheet shows the progress and then the transcript.
                 presentedRecordingID = recording.id
+                startAutoTranscription(of: recording)
             }
         } else {
+            // Registered before the notification is posted so the app doesn't exit
+            // in between. The notification goes out first: it is all there is if
+            // iOS doesn't let the transcription finish.
+            startAutoTranscription(of: recording)
             await RecordingNotifications.shared.postEnded(recording)
             exitWhenIdleInBackground()
         }
@@ -262,6 +270,7 @@ extension AppState {
             }
             do {
                 let transcription = try await transcribeRecording(id: recordingID, showsProgress: true)
+                if Self.copyTranscriptEnabled { copyToPasteboard(transcription) }
                 // Stopped from the recording sheet: it shows the transcript itself.
                 if presentedRecordingID == nil {
                     lastTranscriptionResult = transcription
@@ -379,6 +388,21 @@ extension AppState {
         guard !trimmed.isEmpty, let i = recordings.firstIndex(where: { $0.id == id }) else { return }
         recordings[i].name = trimmed
         saveRecordings()
+    }
+
+    /// Deletes a recording with its audio and its transcription (the "Delete
+    /// Recording" action after a recording).
+    func deleteRecordingAndTranscription(id: UUID) {
+        guard id != activeRecordingID, let recording = recording(id: id) else { return }
+        autoTranscriptions[id]?.cancel()
+        if presentedRecordingID == id { presentedRecordingID = nil }
+        if let transcription = transcription(for: recording) {
+            deleteTranscription(id: transcription.id)
+        } else {
+            deleteRecording(id: id)
+        }
+        RecordingNotifications.shared.removeDelivered(recordingID: id)
+        log.notice("Recording deleted: \(id)")
     }
 
     /// Deletes an untranscribed recording (a transcribed one goes with its transcription).

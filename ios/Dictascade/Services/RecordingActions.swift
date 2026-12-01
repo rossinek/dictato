@@ -7,14 +7,48 @@ private let log = Logger(subsystem: "com.dictascade.app", category: "RecordingAc
 /// An action offered after a recording ends: as a button on the notification
 /// (when it ended in the background) or in the app (when it ended in the foreground).
 struct RecordingAction: Identifiable, Codable, Equatable {
-    enum Kind: String, Codable {
+    enum Kind: String, Codable, CaseIterable, Identifiable {
+        /// Opens the recording in the app.
+        case openRecording
+        /// Copies the transcript (once the recording is transcribed).
+        case copyTranscript
+        /// Deletes the recording with its audio and transcript.
+        case deleteRecording
+        /// Opens History.
+        case openHistory
         /// Opens `shortcuts://run-shortcut` with the recording ID as text input; the
         /// shortcut fetches the audio with "Get Recording".
         case runShortcut
-        /// Opens the recording in the app.
-        case openRecording
-        /// Copies the transcript. Reserved for automatic transcription; not offered yet.
-        case copyTranscript
+
+        var id: Self { self }
+
+        var defaultTitle: String {
+            switch self {
+            case .openRecording: return "Open Recording"
+            case .copyTranscript: return "Copy Transcript"
+            case .deleteRecording: return "Delete Recording"
+            case .openHistory: return "Open Recordings"
+            case .runShortcut: return "Run Shortcut"
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .openRecording: return "arrow.up.right"
+            case .copyTranscript: return "doc.on.doc"
+            case .deleteRecording: return "trash"
+            case .openHistory: return "clock"
+            case .runShortcut: return "square.2.layers.3d"
+            }
+        }
+
+        /// Copy and delete run without opening the app (after unlocking).
+        var opensApp: Bool {
+            switch self {
+            case .copyTranscript, .deleteRecording: return false
+            case .openRecording, .openHistory, .runShortcut: return true
+            }
+        }
     }
 
     var id = UUID()
@@ -23,6 +57,17 @@ struct RecordingAction: Identifiable, Codable, Equatable {
     var shortcutName = ""
 
     static let openRecording = RecordingAction(title: "Open Recording", kind: .openRecording)
+
+    init(title: String? = nil, kind: Kind, shortcutName: String = "") {
+        self.title = title ?? kind.defaultTitle
+        self.kind = kind
+        self.shortcutName = shortcutName
+    }
+
+    /// A shortcut action without a shortcut name does nothing; it isn't offered.
+    var isUsable: Bool {
+        kind != .runShortcut || !shortcutName.trimmingCharacters(in: .whitespaces).isEmpty
+    }
 }
 
 @MainActor
@@ -64,22 +109,32 @@ final class RecordingActionsStore: ObservableObject {
         buttons.first { $0.id.uuidString == id }
     }
 
-    /// Runs `action` for a recording. Must be called while the app is in the foreground.
+    /// Runs `action` for a recording. Copy and delete also work in the background
+    /// (notification buttons that don't open the app); the others need the app
+    /// in the foreground.
     func perform(_ action: RecordingAction, recordingID: UUID) {
-        log.notice("Performing \(action.kind.rawValue) for \(recordingID)")
+        log.notice("Performing \(action.kind.rawValue) for \(recordingID) (app state \(UIApplication.shared.applicationState.rawValue))")
+        let state = AppState.shared
         switch action.kind {
         case .runShortcut:
             guard let url = Self.shortcutURL(name: action.shortcutName, recordingID: recordingID) else { return }
             UIApplication.shared.open(url)
         case .openRecording:
-            AppState.shared.presentedRecordingID = recordingID
+            state.presentedRecordingID = recordingID
         case .copyTranscript:
-            let state = AppState.shared
             if let recording = state.recording(id: recordingID), let t = state.transcription(for: recording) {
-                UIPasteboard.general.string = t.postProcessedText ?? t.text
-            } else {
+                state.copyToPasteboard(t)
+            } else if UIApplication.shared.applicationState == .active {
+                // Not transcribed (yet): the sheet shows the progress or the button.
                 state.presentedRecordingID = recordingID
+            } else {
+                log.notice("Nothing to copy: the recording isn't transcribed")
             }
+        case .deleteRecording:
+            state.deleteRecordingAndTranscription(id: recordingID)
+        case .openHistory:
+            state.presentedRecordingID = nil
+            state.selectedTab = 1
         }
     }
 

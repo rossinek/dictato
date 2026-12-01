@@ -173,8 +173,11 @@ struct StopRecordingIntent: AppIntent {
             throw AppState.RecordingError.notRecording
         }
         if transcribe {
-            try await TranscribeRecordingIntent.ensureModelLoaded()
-            try await state.transcribeRecording(id: recording.id)
+            // Usually already running as the automatic transcription.
+            if await state.autoTranscriptions[recording.id]?.value == nil {
+                try await TranscribeRecordingIntent.ensureModelLoaded()
+                try await state.transcribeRecording(id: recording.id)
+            }
         }
         return .result(value: RecordingEntity(state.recording(id: recording.id) ?? recording))
     }
@@ -254,7 +257,7 @@ struct TranscribeRecordingIntent: AppIntent {
     @MainActor
     static func ensureModelLoaded() async throws {
         let state = AppState.shared
-        if !state.isModelLoaded { await state.initializeASR() }
+        await state.ensureASRInitialized()
         guard state.isModelLoaded else { throw AppState.TranscriptionError.modelNotLoaded }
     }
 

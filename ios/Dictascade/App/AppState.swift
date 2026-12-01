@@ -81,6 +81,10 @@ class AppState: ObservableObject {
     /// See AppState+BackgroundExit.swift.
     var backgroundExitTask: Task<Void, Never>?
     var intentsInProgress = 0
+    /// See AppState+AutoTranscription.swift.
+    var autoTranscriptions: [UUID: Task<Transcription?, Never>] = [:]
+    var asrInitialization: Task<Void, Never>?
+    @Published var selectedTab = 0
 
     private let modeSync = ModeSync.shared
 

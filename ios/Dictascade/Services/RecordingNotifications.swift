@@ -1,5 +1,6 @@
 import Foundation
 import os
+import UIKit
 import UserNotifications
 
 private let log = Logger(subsystem: "com.dictascade.app", category: "Notifications")
@@ -33,12 +34,19 @@ final class RecordingNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     /// Re-registered whenever the configured actions change.
     func registerCategories() {
-        // Run Shortcut needs the app in the foreground to open the shortcuts:// URL,
-        // so every button unlocks the device and opens the app.
+        // Run Shortcut needs the app in the foreground to open the shortcuts:// URL.
+        // Copy and Delete run in the background but still ask to unlock.
         let actions = RecordingActionsStore.shared.buttons
             .prefix(RecordingActionsStore.maxButtons)
-            .filter { $0.kind != .runShortcut || !$0.shortcutName.isEmpty }
-            .map { UNNotificationAction(identifier: $0.id.uuidString, title: $0.title, options: [.foreground]) }
+            .filter(\.isUsable)
+            .map { action -> UNNotificationAction in
+                var options: UNNotificationActionOptions = action.kind.opensApp ? [.foreground] : [.authenticationRequired]
+                if action.kind == .deleteRecording { options.insert(.destructive) }
+                return UNNotificationAction(
+                    identifier: action.id.uuidString, title: action.title, options: options,
+                    icon: UNNotificationActionIcon(systemImageName: action.kind.systemImage)
+                )
+            }
         let category = UNNotificationCategory(identifier: Self.categoryID, actions: Array(actions), intentIdentifiers: [], options: [])
         center.setNotificationCategories([category])
     }
@@ -60,6 +68,29 @@ final class RecordingNotifications: NSObject, UNUserNotificationCenterDelegate {
         } catch {
             log.error("Failed to post notification: \(error.localizedDescription)")
         }
+    }
+
+    /// Replaces the "Recording saved" notification (same identifier) with the
+    /// transcript, without a second sound.
+    func postTranscribed(_ recording: Recording, transcription: Transcription) async {
+        guard RecordingActionsStore.shared.notifyWhenFinished else { return }
+        let content = UNMutableNotificationContent()
+        content.title = recording.name
+        let duration = Duration.seconds(recording.duration).formatted(.time(pattern: recording.duration >= 3600 ? .hourMinuteSecond : .minuteSecond))
+        content.subtitle = AppState.copyTranscriptEnabled ? "\(duration) · Transcript copied" : duration
+        content.body = transcription.postProcessedText ?? transcription.text
+        content.categoryIdentifier = Self.categoryID
+        content.userInfo = [Self.recordingIDKey: recording.id.uuidString]
+        let request = UNNotificationRequest(identifier: recording.id.uuidString, content: content, trigger: nil)
+        do {
+            try await center.add(request)
+        } catch {
+            log.error("Failed to post notification: \(error.localizedDescription)")
+        }
+    }
+
+    func removeDelivered(recordingID: UUID) {
+        center.removeDeliveredNotifications(withIdentifiers: [recordingID.uuidString])
     }
 
     /// A start from the lock screen control was refused (the process was already
@@ -111,6 +142,11 @@ final class RecordingNotifications: NSObject, UNUserNotificationCenterDelegate {
                     } else {
                         AppState.shared.presentedRecordingID = recordingID
                     }
+                }
+                // A button handled without opening the app (copy, delete): don't
+                // stay alive in the background, the next recording needs a fresh launch.
+                if UIApplication.shared.applicationState == .background {
+                    AppState.shared.exitWhenIdleInBackground()
                 }
             }
         }

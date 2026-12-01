@@ -231,14 +231,14 @@ struct RecordingActionButtons: View {
     @ObservedObject private var store = RecordingActionsStore.shared
 
     var body: some View {
-        let actions = store.buttons.filter { $0.kind != .runShortcut || !$0.shortcutName.isEmpty }
+        let actions = store.buttons.filter(\.isUsable)
         if !actions.isEmpty {
             VStack(spacing: 8) {
                 ForEach(actions) { action in
-                    Button {
+                    Button(role: action.kind == .deleteRecording ? .destructive : nil) {
                         store.perform(action, recordingID: recordingID)
                     } label: {
-                        Label(action.title, systemImage: action.kind == .runShortcut ? "square.2.layers.3d" : "arrow.up.right")
+                        Label(action.title, systemImage: action.kind.systemImage)
                             .font(.body.weight(.medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)

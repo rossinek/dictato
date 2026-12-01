@@ -74,6 +74,6 @@ extension AppState {
     private var isIdleForBackgroundExit: Bool {
         activeRecordingID == nil && transcribingRecordingID == nil && reTranscribingID == nil
             && !isTranscribing && !isPostProcessing && !isFileTranscribing
-            && intentsInProgress == 0
+            && intentsInProgress == 0 && autoTranscriptions.isEmpty
     }
 }

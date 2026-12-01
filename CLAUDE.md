@@ -159,10 +159,10 @@ xcodebuild -project Dictascade.xcodeproj -scheme Dictascade -destination 'generi
 2. A `Recording` (`recordings.json`) is saved first, then a Live Activity is started (an `AudioRecordingIntent` without one is stopped by the system), then `BackgroundRecorder` captures with `AVAudioEngine` (`.record` category, so other apps' playback interrupts us like Voice Memos) and converts to 16 kHz mono Int16.
 3. **No audio loss:** `CrashSafeWAVWriter` writes each tap buffer straight to `<id>.wav` with `write(2)` and refreshes the WAV header sizes every second; files use `.completeUntilFirstUserAuthentication` so writes work while locked. A recording still marked recording/paused at launch belongs to a killed process: `recoverInterruptedRecordings` repairs the header from the file length and marks it `interrupted` (tested: SIGKILL mid-recording keeps everything up to the last buffer).
 4. Interruptions (call, other audio, media reset) close the file and mark the recording `interrupted`; route changes rebuild the engine and keep writing. Pause, and "Continue Recording" on an interrupted recording, append to the same file.
-5. Stop (`stopRecording(trigger:)`, wrapped in `beginBackgroundTask`): in the foreground the record button transcribes right away (result sheet) if the model is loaded, other triggers open the recording sheet; in the background a local notification is posted (`RecordingNotifications`).
+5. Stop (`stopRecording(trigger:)`, wrapped in `beginBackgroundTask`): in the foreground the record button transcribes right away (result sheet) if the model is loaded, other triggers open the recording sheet; in the background a local notification is posted (`RecordingNotifications`). A finished recording is then transcribed automatically (`AppState+AutoTranscription.swift`, Settings → After Recording → Transcribe Automatically, on by default): `TranscriptionKeepAlive` asks for a background task (~30 s) and a `BGContinuedProcessingTask` (`com.dictascade.app.transcription.*`; iOS may refuse it from the background, only logged), loads the model if needed (`ensureASRInitialized`), and replaces the notification with the transcript. Optional Copy Transcript puts it on the clipboard. The audio is saved before any of this, so if iOS suspends or ends the app the recording just stays untranscribed.
 6. `transcribeRecording(id:mode:)` runs Parakeet (+ LLM post-processing by the recording's mode, changeable until then), stores a `Transcription` with `recordingID` and links it back. Recordings without a transcription are listed in History with a Transcribe button and are kept forever; audio of transcribed ones is kept for the 5 newest.
 7. Live Activity / Dynamic Island (`DictascadeWidget`): name, `Text(timerInterval:pauseTime:)` timer, decorative waveform, round stop button (`StopRecordingActivityIntent`, a `LiveActivityIntent` running in the app). Intents shared with the widget extension live in `Shared/` and do their work only in the app (`#if !WIDGET_EXTENSION`).
-8. After Recording (Settings): notification on/off, up to 4 notification buttons that run a shortcut via `shortcuts://run-shortcut?name=X&input=text&text=<recordingID>` (`.foreground`, so iOS unlocks and opens the app first), and the tap action (open recording / run shortcut). The same buttons are shown in the app when a recording ends in the foreground. `copyTranscript` is reserved in the model for automatic transcription.
+8. After Recording (Settings): notification on/off, the tap action and up to 4 notification buttons, each one of: Open Recording (tap default), Copy Transcript, Delete Recording (with its transcript), Open Recordings (History tab), Run Shortcut (`shortcuts://run-shortcut?name=X&input=text&text=<recordingID>`). Copy and Delete buttons use `.authenticationRequired` and run without opening the app; the others are `.foreground`. The same buttons are shown in the app when a recording ends in the foreground.
 
 #### Key Files
 ```
@@ -171,6 +171,7 @@ ios/Dictascade/
 │   ├── DictascadeApp.swift       # App entry, TabView, file import
 │   ├── AppState.swift            # Central state, FluidAudio lifecycle, history, modes
 │   ├── AppState+Recordings.swift # Recording lifecycle, recovery, Live Activity, transcribeRecording
+│   ├── AppState+AutoTranscription.swift # Transcribe after stop in the background, keep-alive, copy
 │   └── AppIntents.swift          # Shortcuts: Start/Stop/Get/Transcribe Recording, RecordingEntity, Transcribe File
 ├── UI/
 │   ├── HomeView.swift            # Main screen: record button, mode pills, result sheet
@@ -185,7 +186,7 @@ ios/Dictascade/
 ├── Services/
 │   ├── BackgroundRecorder.swift  # AVAudioEngine capture → 16 kHz Int16, interruptions, route changes
 │   ├── CrashSafeWAVWriter.swift  # Streaming WAV writer + header repair after a crash
-│   ├── RecordingActions.swift    # Configurable after-recording actions (run shortcut, open)
+│   ├── RecordingActions.swift    # Configurable after-recording actions (open, copy, delete, history, shortcut)
 │   ├── RecordingNotifications.swift # "Recording saved/interrupted" notification + delegate
 │   ├── LLMService.swift          # OpenAI/Groq post-processing (shared with macOS)
 │   └── PermissionsService.swift  # iOS microphone permission
@@ -217,7 +218,7 @@ ios/Dictascade/
 
 #### Starting from the background (tested on iOS 26)
 - iOS lets an `AudioRecordingIntent` open the microphone from the background only when the intent **launches the process**. A process already alive in the background (suspended after use, or launched earlier by Siri waiting for an unlock) gets `!int` (`cannotInterruptOthers`, "can't stop others because it is in the background") for `.record` and `!pla` for a mixable session. A fresh process gets `!int` too but a mixable `.playAndRecord` session is accepted, so `BackgroundRecorder` falls back to it.
-- Therefore the app **exits when idle in the background** (`AppState+BackgroundExit.swift`): ~1 s after `didEnterBackground` or after a recording ends there; a process launched straight into the background waits 15 s first (Siri calls `perform()` ~5 s after launching the app). Busy = recording, transcribing, or a slow intent (`intentsInProgress`). Remaining race: an intent arriving in the ~1 s before the exit fails; the control then posts "Press the control again".
+- Therefore the app **exits when idle in the background** (`AppState+BackgroundExit.swift`): ~1 s after `didEnterBackground` or after a recording ends there; a process launched straight into the background waits 15 s first (Siri calls `perform()` ~5 s after launching the app). Busy = recording, transcribing (incl. `autoTranscriptions`), or a slow intent (`intentsInProgress`). Remaining race: an intent arriving in the ~1 s before the exit fails; the control then posts "Press the control again".
 - Order: session first, then the Live Activity, then the engine.
 - The Live Activity Stop button asks to unlock even with `.alwaysAllowed`; also as an `AudioRecordingIntent`, with `RecordControlIntent`, and as a plain intent run in the widget extension (chronod requests the unlock before calling it). Pressing the lock screen control again stops without unlocking.
 - Start/stop tones (`RecordingSounds`, Settings → After Recording) play through the session, which is therefore `.playAndRecord`.

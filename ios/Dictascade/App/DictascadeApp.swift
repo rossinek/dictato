@@ -36,7 +36,7 @@ struct DictascadeApp: App {
             .task {
                     await appState.requestPermissions()
                     await RecordingNotifications.shared.requestAuthorization()
-                    await appState.initializeASR()
+                    await appState.ensureASRInitialized()
                 }
                 .onOpenURL { url in
                     guard url.scheme == "dictascade" else { return }
@@ -71,12 +71,11 @@ struct SplashView: View {
 
 struct ContentView: View {
     @ObservedObject var appState: AppState
-    @State private var selectedTab = 0
     @State private var showFileImporter = false
     @State private var showModePickerForFile: URL?
 
     var body: some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: $appState.selectedTab) {
             Tab("Home", systemImage: "mic.fill", value: 0) {
                 NavigationStack {
                     HomeView(appState: appState)
@@ -102,10 +101,10 @@ struct ContentView: View {
                 Label("Import", systemImage: "plus")
             }
         }
-        .onChange(of: selectedTab) { _, newValue in
+        .onChange(of: appState.selectedTab) { _, newValue in
             if newValue == 3 {
                 showFileImporter = true
-                selectedTab = 0
+                appState.selectedTab = 0
             }
         }
         .fileImporter(
@@ -133,7 +132,7 @@ struct ContentView: View {
                         let secureAccess = url.startAccessingSecurityScopedResource()
                         appState.transcribeFile(url: url, mode: mode) {
                             if secureAccess { url.stopAccessingSecurityScopedResource() }
-                            selectedTab = 1
+                            appState.selectedTab = 1
                         }
                         showModePickerForFile = nil
                     }
