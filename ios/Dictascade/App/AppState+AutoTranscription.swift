@@ -34,8 +34,10 @@ extension AppState {
     /// Starts the automatic transcription of a recording that just ended. The task
     /// is in `autoTranscriptions` until it finishes (which also keeps the app from
     /// exiting in the background); its value is nil when it didn't transcribe.
+    /// `stoppedWithHeadset` (AirPods mute gesture) decides the transcript
+    /// notification when it is limited to that.
     @discardableResult
-    func startAutoTranscription(of recording: Recording) -> Task<Transcription?, Never>? {
+    func startAutoTranscription(of recording: Recording, stoppedWithHeadset: Bool = false) -> Task<Transcription?, Never>? {
         guard recording.status == .finished,
               recording.transcriptionID == nil, autoTranscriptions[recording.id] == nil else { return nil }
         let id = recording.id
@@ -53,7 +55,8 @@ extension AppState {
             if let transcription {
                 await RecordingNotifications.shared.postTranscriptReady(
                     recordingID: id, recordingName: self.recording(id: id)?.name ?? recording.name,
-                    text: transcription.postProcessedText ?? transcription.text)
+                    text: transcription.postProcessedText ?? transcription.text,
+                    stoppedWithHeadset: stoppedWithHeadset)
             }
             keepAlive.end(success: transcription != nil)
             return transcription

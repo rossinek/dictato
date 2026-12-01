@@ -44,13 +44,30 @@ final class RecordingNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Settings → After Recording → Notify When Transcript Is Ready.
-    static let transcriptReadyKey = "notifyTranscriptReady"
-    static let transcriptReadyTitle = "Transcript ready"
+    /// Settings → After Recording → Transcript Notification.
+    enum TranscriptNotification: String, CaseIterable, Identifiable {
+        case off
+        /// Only when the AirPods mute gesture stopped the recording.
+        case afterHeadsetStop
+        case always
 
-    nonisolated static var transcriptReadyEnabled: Bool {
-        UserDefaults.standard.bool(forKey: transcriptReadyKey)
+        static let defaultsKey = "transcriptNotification"
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .off: "Off"
+            case .afterHeadsetStop: "After AirPods Stop"
+            case .always: "Always"
+            }
+        }
+
+        nonisolated static var selected: TranscriptNotification {
+            UserDefaults.standard.string(forKey: defaultsKey).flatMap(Self.init(rawValue:)) ?? .afterHeadsetStop
+        }
     }
+
+    static let transcriptReadyTitle = "Transcript ready"
 
     /// Settings → After Recording → Hide While Dictascade Is Open: the banner is
     /// not shown when the transcript is ready in the foreground.
@@ -61,10 +78,14 @@ final class RecordingNotifications: NSObject, UNUserNotificationCenterDelegate {
         UserDefaults.standard.object(forKey: hideTranscriptInForegroundKey) as? Bool ?? true
     }
 
-    /// Posted after every automatic transcription, in the foreground too, so an
-    /// automation filtered on the title fires however the recording was stopped.
-    func postTranscriptReady(recordingID: UUID, recordingName: String, text: String) async {
-        guard Self.transcriptReadyEnabled else { return }
+    /// Posted after a transcription (every one, or only after an AirPods stop),
+    /// in the foreground too, so an automation filtered on the title fires.
+    func postTranscriptReady(recordingID: UUID, recordingName: String, text: String, stoppedWithHeadset: Bool) async {
+        switch TranscriptNotification.selected {
+        case .off: return
+        case .afterHeadsetStop: guard stoppedWithHeadset else { return }
+        case .always: break
+        }
         let content = UNMutableNotificationContent()
         content.title = Self.transcriptReadyTitle
         content.subtitle = recordingName

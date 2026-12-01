@@ -6,7 +6,8 @@ struct RecordingActionsSettingsView: View {
     @AppStorage(AppState.copyTranscriptKey) private var copyTranscript = true
     @AppStorage(AppState.keepTranscriptKey) private var keepTranscript = true
     @AppStorage(HeadsetStopControl.enabledKey) private var stopWithAirPods = true
-    @AppStorage(RecordingNotifications.transcriptReadyKey) private var notifyTranscriptReady = false
+    @AppStorage(RecordingNotifications.TranscriptNotification.defaultsKey)
+    private var transcriptNotification = RecordingNotifications.TranscriptNotification.afterHeadsetStop
     @AppStorage(RecordingNotifications.hideTranscriptInForegroundKey) private var hideInForeground = true
 
     var body: some View {
@@ -36,15 +37,19 @@ struct RecordingActionsSettingsView: View {
             }
 
             Section {
-                Toggle("Notify When Transcript Is Ready", isOn: $notifyTranscriptReady)
-                    .onChange(of: notifyTranscriptReady) { _, on in
-                        if on { Task { await RecordingNotifications.shared.requestAuthorization() } }
+                Picker("Transcript Notification", selection: $transcriptNotification) {
+                    ForEach(RecordingNotifications.TranscriptNotification.allCases) { option in
+                        Text(option.title).tag(option)
                     }
-                if notifyTranscriptReady {
+                }
+                .onChange(of: transcriptNotification) { _, value in
+                    if value != .off { Task { await RecordingNotifications.shared.requestAuthorization() } }
+                }
+                if transcriptNotification != .off {
                     Toggle("Hide While Dictascade Is Open", isOn: $hideInForeground)
                 }
             } footer: {
-                Text("Posts a \"\(RecordingNotifications.transcriptReadyTitle)\" notification after each transcription. To run a shortcut afterwards, also on a locked iPhone: in Shortcuts, create an automation When a Notification Is Received from Dictascade with this title, and use Get Recording in it for the transcript. Hide While Dictascade Is Open skips the banner when you are in the app.")
+                Text("Posts a \"\(RecordingNotifications.transcriptReadyTitle)\" notification when a transcript is ready: only for recordings stopped with AirPods, or after every transcription. To run a shortcut afterwards, also on a locked iPhone: in Shortcuts, create an automation When a Notification Is Received from Dictascade with this title, and use Get Recording in it for the transcript. Hide While Dictascade Is Open skips the banner when you are in the app.")
             }
         }
         .navigationTitle("After Recording")

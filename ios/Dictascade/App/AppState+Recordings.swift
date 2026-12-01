@@ -17,6 +17,9 @@ extension AppState {
         /// Control, Siri, Shortcuts: transcribed automatically; in the background
         /// the Live Activity shows the progress and then the transcript.
         case background
+        /// The AirPods mute gesture: like `background`; Settings → After Recording →
+        /// Transcript Notification can be limited to it.
+        case headset
     }
 
     enum RecordingError: LocalizedError {
@@ -132,7 +135,7 @@ extension AppState {
     /// The AirPods mute gesture stops the recording (see HeadsetStopControl).
     private func activateHeadsetStop() {
         HeadsetStopControl.shared.activate {
-            Task { await AppState.shared.stopRecording(trigger: .background) }
+            Task { await AppState.shared.stopRecording(trigger: .headset) }
         }
     }
 
@@ -269,11 +272,11 @@ extension AppState {
             } else {
                 // The sheet shows the progress and then the transcript.
                 presentedRecordingID = recording.id
-                startAutoTranscription(of: recording)
+                startAutoTranscription(of: recording, stoppedWithHeadset: trigger == .headset)
             }
         } else {
             // Registered before the exit check so the app doesn't exit in between.
-            startAutoTranscription(of: recording)
+            startAutoTranscription(of: recording, stoppedWithHeadset: trigger == .headset)
             exitWhenIdleInBackground()
         }
     }
@@ -294,7 +297,7 @@ extension AppState {
                 if Self.copyTranscriptEnabled { copyToPasteboard(transcription) }
                 await RecordingNotifications.shared.postTranscriptReady(
                     recordingID: recordingID, recordingName: recording(id: recordingID)?.name ?? "",
-                    text: transcription.postProcessedText ?? transcription.text)
+                    text: transcription.postProcessedText ?? transcription.text, stoppedWithHeadset: false)
                 // Stopped from the recording sheet: it shows the transcript itself.
                 if presentedRecordingID == nil {
                     lastTranscriptionResult = transcription
