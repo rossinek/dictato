@@ -16,7 +16,7 @@ struct RecordControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.dictascade.app.record") {
             ControlWidgetButton(action: RecordControlIntent()) {
-                Label("Record", systemImage: "mic.fill")
+                Label("Record", image: "dictascade")
             }
         }
         .displayName("Record")
