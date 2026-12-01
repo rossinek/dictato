@@ -151,31 +151,42 @@ xcodebuild -project Dictascade.xcodeproj -scheme Dictascade -destination 'generi
 ### Architecture
 
 #### Entry Point
-- `DictascadeApp.swift` — SwiftUI `@main` app. `TabView` with Home, History, Settings tabs + file import action.
-- `AppState.swift` — `@MainActor` singleton (`AppState.shared`). Owns FluidAudio `AsrManager`, AVAudioEngine recording, transcription history. All state flows through here.
+- `DictascadeApp.swift` — SwiftUI `@main` app. `TabView` with Home, History, Settings tabs + file import action. `AppDelegate` sets the notification delegate at launch.
+- `AppState.swift` — `@MainActor` singleton (`AppState.shared`). Owns FluidAudio `AsrManager`, transcription history, modes. All state flows through here. The recording lifecycle lives in `AppState+Recordings.swift`.
 
-#### Recording & Transcription Flow
-1. User taps the central record button on HomeView
-2. Recording uses `AVAudioEngine` with a tap on `inputNode`, converting to 16kHz mono via `AVAudioConverter`
-3. On stop, accumulated `[Float]` samples are passed to `asrManager.transcribe(samples, source: .system)`
-4. Result is shown in a sheet with Copy button
-5. Transcription is saved to history
+#### Recording & Transcription Flow (Voice Memos–style background recorder)
+1. Every start goes through `AppState.startRecording(modeID:name:)`: the record button, `dictascade://record`, Siri/Shortcuts (`StartRecordingIntent`, an `AudioRecordingIntent`) and the Control Center / lock screen / Action Button control (`RecordControlIntent`, starts or stops). The model does not have to be loaded.
+2. A `Recording` (`recordings.json`) is saved first, then a Live Activity is started (an `AudioRecordingIntent` without one is stopped by the system), then `BackgroundRecorder` captures with `AVAudioEngine` (`.record` category, so other apps' playback interrupts us like Voice Memos) and converts to 16 kHz mono Int16.
+3. **No audio loss:** `CrashSafeWAVWriter` writes each tap buffer straight to `<id>.wav` with `write(2)` and refreshes the WAV header sizes every second; files use `.completeUntilFirstUserAuthentication` so writes work while locked. A recording still marked recording/paused at launch belongs to a killed process: `recoverInterruptedRecordings` repairs the header from the file length and marks it `interrupted` (tested: SIGKILL mid-recording keeps everything up to the last buffer).
+4. Interruptions (call, other audio, media reset) close the file and mark the recording `interrupted`; route changes rebuild the engine and keep writing. Pause, and "Continue Recording" on an interrupted recording, append to the same file.
+5. Stop (`stopRecording(trigger:)`, wrapped in `beginBackgroundTask`): in the foreground the record button transcribes right away (result sheet) if the model is loaded, other triggers open the recording sheet; in the background a local notification is posted (`RecordingNotifications`).
+6. `transcribeRecording(id:mode:)` runs Parakeet (+ LLM post-processing by the recording's mode, changeable until then), stores a `Transcription` with `recordingID` and links it back. Recordings without a transcription are listed in History with a Transcribe button and are kept forever; audio of transcribed ones is kept for the 5 newest.
+7. Live Activity / Dynamic Island (`DictascadeWidget`): name, `Text(timerInterval:pauseTime:)` timer, decorative waveform, round stop button (`StopRecordingActivityIntent`, a `LiveActivityIntent` running in the app). Intents shared with the widget extension live in `Shared/` and do their work only in the app (`#if !WIDGET_EXTENSION`).
+8. After Recording (Settings): notification on/off, up to 4 notification buttons that run a shortcut via `shortcuts://run-shortcut?name=X&input=text&text=<recordingID>` (`.foreground`, so iOS unlocks and opens the app first), and the tap action (open recording / run shortcut). The same buttons are shown in the app when a recording ends in the foreground. `copyTranscript` is reserved in the model for automatic transcription.
 
 #### Key Files
 ```
 ios/Dictascade/
 ├── App/
 │   ├── DictascadeApp.swift       # App entry, TabView, file import
-│   ├── AppState.swift            # Central state, FluidAudio lifecycle, AVAudioEngine recording
-│   └── AppIntents.swift          # Apple Shortcuts (Start Recording, Transcribe File)
+│   ├── AppState.swift            # Central state, FluidAudio lifecycle, history, modes
+│   ├── AppState+Recordings.swift # Recording lifecycle, recovery, Live Activity, transcribeRecording
+│   └── AppIntents.swift          # Shortcuts: Start/Stop/Get/Transcribe Recording, RecordingEntity, Transcribe File
 ├── UI/
 │   ├── HomeView.swift            # Main screen: record button, mode pills, result sheet
-│   ├── HistoryView.swift         # Past transcriptions (swipe-to-delete, context menu, re-transcribe)
+│   ├── HistoryView.swift         # Transcriptions + untranscribed recordings (Transcribe button)
+│   ├── RecordingSheet.swift      # Recording details: rename, mode, transcribe, continue, share, actions
+│   ├── RecordingActionsSettingsView.swift # Settings → After Recording
 │   └── SettingsView.swift        # API keys, modes config, model picker
 ├── Models/
-│   ├── Transcription.swift       # Codable data model (shared with macOS)
+│   ├── Recording.swift           # Recording metadata (id, name, date, duration, file, status, mode)
+│   ├── Transcription.swift       # Codable data model (shared with macOS) + recordingID
 │   └── TranscriptionMode.swift   # Mode definition (shared with macOS)
 ├── Services/
+│   ├── BackgroundRecorder.swift  # AVAudioEngine capture → 16 kHz Int16, interruptions, route changes
+│   ├── CrashSafeWAVWriter.swift  # Streaming WAV writer + header repair after a crash
+│   ├── RecordingActions.swift    # Configurable after-recording actions (run shortcut, open)
+│   ├── RecordingNotifications.swift # "Recording saved/interrupted" notification + delegate
 │   ├── LLMService.swift          # OpenAI/Groq post-processing (shared with macOS)
 │   └── PermissionsService.swift  # iOS microphone permission
 ├── Resources/
@@ -192,15 +203,20 @@ ios/Dictascade/
 - `dictascade://record?mode=email` — starts recording with specified mode (case-insensitive, `+`/`-`/`_` match spaces)
 
 #### Shortcuts
-- **Start Recording** — available in Apple Shortcuts app. Opens Dictascade and starts recording. Supports mode selection via parameter.
-- **Transcribe Audio File** — accepts an audio file, transcribes it in the background, and returns the text. Model must be loaded first by opening the app.
-
-Both shortcuts use the same intent names on macOS and iOS (`com.dictascade.app` bundle ID) so they sync across devices via iCloud.
+- **Start Recording** (`AudioRecordingIntent`, runs on a locked device without opening the app) — optional Mode and Name; returns the `RecordingEntity` right away while it is still recording.
+- **Stop Recording** — returns the `RecordingEntity` (name, date, duration, status, mode, transcript, audio `IntentFile`); optional Transcribe toggle. On iOS it no longer returns text like the macOS intent of the same name.
+- **Get Latest Recording** / **Get Recording** (ID or name) — fail while the recording is still in progress.
+- **Transcribe Recording** — returns the text and stores it in History. **Transcribe Audio File** — accepts any audio file.
+- The model must have been loaded by opening the app for the transcribe actions.
+- The Control Center control (widget extension, `RecordControl`) can also be assigned to the Action Button.
 
 #### Data Storage
 - **Model files:** `<AppSupport>/FluidAudio/Models/` (managed by FluidAudio)
 - **Transcription history:** `<AppSupport>/Dictascade/history.json`
-- **Audio cache:** `<AppSupport>/Dictascade/Recordings/`
+- **Recordings:** `<AppSupport>/Dictascade/recordings.json` (metadata) and `<AppSupport>/Dictascade/Recordings/<id>.wav` (16 kHz mono 16-bit, also older Float32 audio of transcriptions)
+
+#### To verify on a real device
+Siri on the lock screen handing the microphone to the app; starting from the control / Action Button on a locked device (Live Activity appears, recording continues; `RecordControlIntent` must run in the app process, not the extension); a phone call mid-recording; how long `beginBackgroundTask` lasts after a lock-screen stop; notification buttons on a locked device (unlock, then the shortcut runs).
 
 #### UI Design
 - iOS 26 Liquid Glass effects throughout (`.glassEffect()`, `GlassEffectContainer`)

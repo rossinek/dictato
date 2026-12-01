@@ -55,7 +55,7 @@ struct HomeView: View {
 
             Spacer()
 
-            if !appState.isModelLoaded {
+            if !appState.isModelLoaded && !appState.isRecording && !appState.isPaused {
                 modelLoadingView
                     .transition(.move(edge: .top).combined(with: .opacity))
             } else if isLandscape {
@@ -89,15 +89,19 @@ struct HomeView: View {
         .animation(.spring(duration: 0.8, bounce: 0.1), value: appState.isModelLoaded)
         .padding(20)
         .navigationBarHidden(true)
-        .onChange(of: appState.isModelLoaded) { _, loaded in
-            if loaded, appState.pendingDeepLink != nil {
-                handleDeepLink()
-            }
+        .onAppear {
+            if appState.pendingDeepLink != nil { handleDeepLink() }
         }
         .onChange(of: appState.pendingDeepLink) { _, link in
-            if link != nil, appState.isModelLoaded {
-                handleDeepLink()
-            }
+            if link != nil { handleDeepLink() }
+        }
+        .alert("Recording", isPresented: Binding(
+            get: { startError != nil },
+            set: { if !$0 { startError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(startError ?? "")
         }
         .sheet(item: $appState.lastTranscriptionResult) { transcription in
             ResultSheet(transcription: transcription) {
@@ -123,7 +127,17 @@ struct HomeView: View {
                 appState.selectMode(index: index)
             }
         }
-        appState.startRecording()
+        startRecording()
+    }
+
+    @State private var startError: String?
+
+    private func startRecording() {
+        do {
+            try appState.startRecording()
+        } catch {
+            startError = error.localizedDescription
+        }
     }
 
     @State private var ringRotation: Double = 0
@@ -400,9 +414,9 @@ struct HomeView: View {
                         if appState.isPaused {
                             appState.togglePause()
                         } else if appState.isRecording {
-                            appState.stopAndTranscribe()
+                            Task { await appState.stopRecording(trigger: .inApp) }
                         } else {
-                            appState.startRecording()
+                            startRecording()
                         }
                     }
                 } label: {
@@ -520,6 +534,11 @@ struct ResultSheet: View {
                 .glassEffect(.regular.tint(.blue.opacity(0.15)).interactive())
                 .padding(.horizontal)
                 .padding(.bottom, 8)
+
+                if let recordingID = transcription.recordingID {
+                    RecordingActionButtons(recordingID: recordingID)
+                        .padding(.horizontal)
+                }
             }
             .padding()
             .navigationTitle("Transcription")

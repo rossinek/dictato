@@ -59,20 +59,25 @@ class AppState: ObservableObject {
     @Published var failedRecordingURL: URL?
     @Published var pendingDeepLink: DeepLink?
     @Published var audioLevels: [Float] = []
+    @Published var recordings: [Recording] = []
+    @Published var activeRecordingID: UUID?
+    /// Recording whose details sheet is shown (after an in-app stop without transcription, or from history).
+    @Published var presentedRecordingID: UUID?
+    @Published var transcribingRecordingID: UUID?
+    /// Recording whose transcription failed (offered for sharing in the error state).
+    var failedRecordingID: UUID?
 
-    private static let audioLevelBarCount = 48
+    static let audioLevelBarCount = 48
 
     var selectedMode: TranscriptionMode {
         modes[min(selectedModeIndex, modes.count - 1)]
     }
 
-    private var asrManager: AsrManager?
+    var asrManager: AsrManager?
     private var ctcModels: CtcModels?
-    private var audioEngine: AVAudioEngine?
-    private var audioSamples: [Float] = []
-    private var failedSamples: [Float] = []
-    private var transcriptionTask: Task<Void, Never>?
-    private var recordingActivity: Activity<RecordingAttributes>?
+    var transcriptionTask: Task<Void, Never>?
+    var recordingActivity: Activity<RecordingAttributes>?
+    let recorder = BackgroundRecorder()
 
     private let modeSync = ModeSync.shared
 
@@ -81,7 +86,10 @@ class AppState: ObservableObject {
         loadModes()
         setupModeSync()
         loadHistory()
+        loadRecordings()
+        recoverInterruptedRecordings()
         cleanupOldRecordings()
+        setupRecorderCallbacks()
     }
 
     private func setupModeSync() {
@@ -419,343 +427,6 @@ class AppState: ObservableObject {
         }
     }
 
-    // MARK: - Recording
-
-    func startRecording() {
-        guard asrManager != nil, isModelLoaded, !isTranscribing else {
-            log.warning("Cannot start recording: model=\(self.isModelLoaded), transcribing=\(self.isTranscribing)")
-            return
-        }
-
-        do {
-            audioSamples = []
-            audioLevels = []
-            let engine = AVAudioEngine()
-            let inputNode = engine.inputNode
-            let recordingFormat = inputNode.outputFormat(forBus: 0)
-
-            let targetFormat = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
-
-            let converter: AVAudioConverter?
-            if recordingFormat.sampleRate != 16000 || recordingFormat.channelCount != 1 {
-                converter = AVAudioConverter(from: recordingFormat, to: targetFormat)
-            } else {
-                converter = nil
-            }
-
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self] buffer, _ in
-                let samples: [Float]
-                if let converter {
-                    let ratio = 16000.0 / recordingFormat.sampleRate
-                    let targetFrameCount = AVAudioFrameCount(Double(buffer.frameLength) * ratio)
-                    guard let targetBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: targetFrameCount) else { return }
-
-                    var error: NSError?
-                    var consumed = false
-                    converter.convert(to: targetBuffer, error: &error) { _, outStatus in
-                        if consumed {
-                            outStatus.pointee = .noDataNow
-                            return nil
-                        }
-                        consumed = true
-                        outStatus.pointee = .haveData
-                        return buffer
-                    }
-                    if error != nil { return }
-                    samples = Array(UnsafeBufferPointer(start: targetBuffer.floatChannelData![0], count: Int(targetBuffer.frameLength)))
-                } else {
-                    samples = Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
-                }
-
-                // Compute RMS amplitude for this buffer
-                let rms: Float = samples.isEmpty ? 0 : {
-                    let sumOfSquares = samples.reduce(Float(0)) { $0 + $1 * $1 }
-                    return sqrt(sumOfSquares / Float(samples.count))
-                }()
-
-                DispatchQueue.main.async {
-                    self?.audioSamples.append(contentsOf: samples)
-
-                    // Update rolling audio levels for visualization
-                    if let self {
-                        self.audioLevels.append(rms)
-                        if self.audioLevels.count > Self.audioLevelBarCount {
-                            self.audioLevels.removeFirst(self.audioLevels.count - Self.audioLevelBarCount)
-                        }
-                    }
-                }
-            }
-
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement)
-            try session.setActive(true)
-            try engine.start()
-            audioEngine = engine
-            isRecording = true
-            startLiveActivity()
-            log.info("Recording started")
-        } catch {
-            log.error("Failed to start recording: \(error)")
-        }
-    }
-
-    func togglePause() {
-        guard isRecording || isPaused else { return }
-        if isPaused {
-            resumeRecording()
-        } else {
-            pauseRecording()
-        }
-    }
-
-    private func pauseRecording() {
-        guard audioEngine != nil, isRecording else { return }
-        audioEngine?.pause()
-        isRecording = false
-        isPaused = true
-        log.info("Recording paused")
-    }
-
-    private func resumeRecording() {
-        guard let engine = audioEngine, isPaused else { return }
-        do {
-            try engine.start()
-            isPaused = false
-            isRecording = true
-            log.info("Recording resumed")
-        } catch {
-            log.error("Failed to resume recording: \(error)")
-        }
-    }
-
-    /// Stop recording, transcribe, and return the result text. For use by AppIntents.
-    func stopAndTranscribeAsync() async -> String {
-        guard let engine = audioEngine else { return "" }
-
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        audioEngine = nil
-        isRecording = false
-        isPaused = false
-        isTranscribing = true
-        updateLiveActivity(isTranscribing: true)
-
-        let samples = audioSamples
-        let mode = selectedMode
-        audioSamples = []
-
-        defer {
-            isTranscribing = false
-            isPostProcessing = false
-            endLiveActivity()
-        }
-
-        do {
-            guard let asrManager else { return "" }
-            let result = try await asrManager.transcribe(samples, source: .system)
-            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return "" }
-
-            isTranscribing = false
-            var finalText = text
-            let trimmedPrompt = mode.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            if mode.provider != .none, (mode.provider == .appleIntelligence || mode.model != nil), !trimmedPrompt.isEmpty {
-                isPostProcessing = true
-                if let processed = try? await LLMService.postProcess(
-                    provider: mode.provider, model: mode.model,
-                    systemPrompt: trimmedPrompt, userMessage: text
-                ) {
-                    finalText = processed
-                }
-                isPostProcessing = false
-            }
-
-            let audioFileName = saveAudioFile(samples: samples, id: nil)
-            let transcription = Transcription(
-                text: text,
-                postProcessedText: finalText != text ? finalText : nil,
-                modeName: mode.name,
-                audioFileName: audioFileName
-            )
-            transcriptionHistory.insert(transcription, at: 0)
-            cleanupOldRecordings()
-            saveHistory()
-            lastTranscriptionResult = transcription
-            return finalText
-        } catch {
-            log.error("Transcription failed: \(error)")
-            return ""
-        }
-    }
-
-    func stopAndTranscribe() {
-        guard let engine = audioEngine else { return }
-
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        audioEngine = nil
-        isRecording = false
-        isPaused = false
-        isTranscribing = true
-        updateLiveActivity(isTranscribing: true)
-
-        let samples = audioSamples
-        let mode = selectedMode
-        audioSamples = []
-        log.info("Transcribing \(samples.count) samples, language: \(mode.language ?? "auto")")
-
-        transcriptionTask = Task {
-            do {
-                guard let asrManager else { return }
-                let result = try await asrManager.transcribe(samples, source: .system)
-                let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-
-                log.info("Transcription result: \(text)")
-
-                if !text.isEmpty {
-                    isTranscribing = false
-
-                    var processedText: String?
-                    let trimmedPrompt = mode.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if mode.provider != .none, (mode.provider == .appleIntelligence || mode.model != nil), !trimmedPrompt.isEmpty {
-                        isPostProcessing = true
-                        do {
-                            processedText = try await LLMService.postProcess(
-                                provider: mode.provider,
-                                model: mode.model,
-                                systemPrompt: trimmedPrompt,
-                                userMessage: text
-                            )
-                            log.info("Post-processing result: \(processedText ?? "")")
-                        } catch {
-                            log.error("Post-processing failed: \(error)")
-                        }
-                        isPostProcessing = false
-                    }
-
-                    let audioFileName = self.saveAudioFile(samples: samples, id: nil)
-                    let transcription = Transcription(
-                        text: text,
-                        postProcessedText: processedText,
-                        modeName: mode.name,
-                        audioFileName: audioFileName
-                    )
-                    transcriptionHistory.insert(transcription, at: 0)
-                    cleanupOldRecordings()
-                    saveHistory()
-                    lastTranscriptionResult = transcription
-                } else {
-                    failedSamples = samples
-                    isTranscribing = false
-                    isError = true
-                    log.warning("Transcription returned empty text")
-                }
-            } catch {
-                log.error("Transcription failed: \(error)")
-                failedSamples = samples
-                isTranscribing = false
-                isPostProcessing = false
-                isError = true
-            }
-
-            isTranscribing = false
-            isPostProcessing = false
-            self.endLiveActivity()
-        }
-    }
-
-    func cancelTranscription() {
-        guard isTranscribing || isPostProcessing else { return }
-        transcriptionTask?.cancel()
-        transcriptionTask = nil
-        isTranscribing = false
-        endLiveActivity()
-        isPostProcessing = false
-        log.info("Transcription cancelled")
-    }
-
-    func discardRecording() {
-        guard isPaused || isRecording else { return }
-        if let engine = audioEngine {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-            audioEngine = nil
-        }
-        audioSamples = []
-        isPaused = false
-        isRecording = false
-        endLiveActivity()
-        log.info("Recording discarded")
-    }
-
-    func dismissError() {
-        isError = false
-        failedSamples = []
-        failedRecordingURL = nil
-        log.info("Error dismissed")
-    }
-
-    // MARK: - Live Activity
-
-    private func startLiveActivity() {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let attributes = RecordingAttributes(modeName: selectedMode.name, startTime: .now)
-        let state = RecordingAttributes.ContentState(isTranscribing: false)
-        do {
-            recordingActivity = try Activity.request(
-                attributes: attributes,
-                content: .init(state: state, staleDate: nil),
-                pushType: nil
-            )
-        } catch {
-            log.error("Failed to start Live Activity: \(error)")
-        }
-    }
-
-    private func updateLiveActivity(isTranscribing: Bool) {
-        guard let recordingActivity else { return }
-        let state = RecordingAttributes.ContentState(isTranscribing: isTranscribing)
-        Task {
-            await recordingActivity.update(.init(state: state, staleDate: nil))
-        }
-    }
-
-    private func endLiveActivity() {
-        guard let recordingActivity else { return }
-        let state = RecordingAttributes.ContentState(isTranscribing: false)
-        Task {
-            await recordingActivity.end(.init(state: state, staleDate: nil), dismissalPolicy: .immediate)
-        }
-        self.recordingActivity = nil
-        log.info("Live Activity ended")
-    }
-
-    func saveFailedRecording() {
-        guard !failedSamples.isEmpty else { return }
-        let samples = failedSamples
-
-        let tempDir = FileManager.default.temporaryDirectory
-        let url = tempDir.appendingPathComponent("recording-\(Int(Date().timeIntervalSince1970)).wav")
-
-        let sampleRate: Double = 16000
-        let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)!
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)) else {
-            log.error("Failed to create audio buffer")
-            return
-        }
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-        memcpy(buffer.floatChannelData![0], samples, samples.count * MemoryLayout<Float>.size)
-
-        do {
-            let file = try AVAudioFile(forWriting: url, settings: format.settings)
-            try file.write(from: buffer)
-            failedRecordingURL = url
-            log.info("Recording saved to \(url.path)")
-        } catch {
-            log.error("Failed to save recording: \(error)")
-        }
-    }
-
     // MARK: - File Transcription
 
     private func loadAudioFromFile(url: URL) -> [Float]? {
@@ -846,7 +517,7 @@ class AppState: ObservableObject {
     }
 
     func transcribeFile(url: URL, mode: TranscriptionMode, completion: @escaping () -> Void) {
-        guard !isRecording, !isTranscribing, !isFileTranscribing, isModelLoaded else { return }
+        guard !isTranscribing, !isFileTranscribing, isModelLoaded else { return }
         guard let samples = loadAudioFromFile(url: url) else {
             log.error("Failed to load audio from file: \(url.path)")
             return
@@ -939,7 +610,7 @@ class AppState: ObservableObject {
         }
     }
 
-    private func loadAudioSamples(fileName: String) -> [Float]? {
+    func loadAudioSamples(fileName: String) -> [Float]? {
         let url = recordingsDirectoryURL.appendingPathComponent(fileName)
         do {
             let file = try AVAudioFile(forReading: url)
@@ -955,7 +626,7 @@ class AppState: ObservableObject {
         }
     }
 
-    private func cleanupOldRecordings() {
+    func cleanupOldRecordings() {
         let maxCached = 5
         let indicesWithAudio = transcriptionHistory.indices.filter { transcriptionHistory[$0].audioFileName != nil }
 
@@ -969,8 +640,12 @@ class AppState: ObservableObject {
                 log.info("Removed old audio: \(fileName)")
             }
             transcriptionHistory[i].audioFileName = nil
+            if let recordingID = transcriptionHistory[i].recordingID {
+                recordings.removeAll { $0.id == recordingID }
+            }
         }
         saveHistory()
+        saveRecordings()
     }
 
     func deleteTranscription(id: UUID) {
@@ -979,13 +654,17 @@ class AppState: ObservableObject {
             let url = recordingsDirectoryURL.appendingPathComponent(fileName)
             try? FileManager.default.removeItem(at: url)
         }
+        if let recordingID = transcriptionHistory[index].recordingID {
+            recordings.removeAll { $0.id == recordingID }
+            saveRecordings()
+        }
         transcriptionHistory.remove(at: index)
         saveHistory()
         log.info("Deleted transcription")
     }
 
     func reTranscribe(transcriptionID: UUID, withMode mode: TranscriptionMode) {
-        guard !isRecording, !isTranscribing, !isPaused else { return }
+        guard !isTranscribing else { return }
         guard let index = transcriptionHistory.firstIndex(where: { $0.id == transcriptionID }),
               let audioFileName = transcriptionHistory[index].audioFileName,
               let samples = loadAudioSamples(fileName: audioFileName) else { return }
@@ -1022,6 +701,12 @@ class AppState: ObservableObject {
                 transcriptionHistory[index].text = text
                 transcriptionHistory[index].postProcessedText = processedText
                 transcriptionHistory[index].modeName = mode.name
+                if let recordingID = transcriptionHistory[index].recordingID,
+                   let r = recordings.firstIndex(where: { $0.id == recordingID }) {
+                    recordings[r].modeID = mode.id
+                    recordings[r].modeName = mode.name
+                    saveRecordings()
+                }
                 saveHistory()
                 log.info("Re-transcribed with mode: \(mode.name)")
             } catch {
@@ -1039,10 +724,10 @@ class AppState: ObservableObject {
         return dir.appendingPathComponent("history.json")
     }
 
-    private func saveHistory() {
+    func saveHistory() {
         do {
             let data = try JSONEncoder().encode(transcriptionHistory)
-            try data.write(to: historyFileURL)
+            try data.write(to: historyFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             log.info("History saved (\(self.transcriptionHistory.count) items)")
         } catch {
             log.error("Failed to save history: \(error)")

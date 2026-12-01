@@ -1,8 +1,17 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        // Set before launch finishes so a notification tap that launched the app is delivered.
+        RecordingNotifications.shared.configure()
+        return true
+    }
+}
+
 @main
 struct DictascadeApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var appState = AppState.shared
 
     @State private var showSplash = true
@@ -26,6 +35,7 @@ struct DictascadeApp: App {
             }
             .task {
                     await appState.requestPermissions()
+                    await RecordingNotifications.shared.requestAuthorization()
                     await appState.initializeASR()
                 }
                 .onOpenURL { url in
@@ -36,9 +46,7 @@ struct DictascadeApp: App {
                             .queryItems?.first(where: { $0.name == "mode" })?.value
                         appState.pendingDeepLink = .record(mode: mode)
                     case "stop":
-                        if appState.isRecording || appState.isPaused {
-                            appState.stopAndTranscribe()
-                        }
+                        Task { await appState.stopRecording(trigger: .inApp) }
                     default:
                         break
                     }
@@ -108,6 +116,12 @@ struct ContentView: View {
             if case .success(let urls) = result, let url = urls.first {
                 showModePickerForFile = url
             }
+        }
+        .sheet(item: Binding(
+            get: { appState.presentedRecordingID.flatMap { appState.recording(id: $0) } },
+            set: { appState.presentedRecordingID = $0?.id }
+        )) { recording in
+            RecordingSheet(recordingID: recording.id, appState: appState)
         }
         .confirmationDialog("Transcribe with mode", isPresented: Binding(
             get: { showModePickerForFile != nil },

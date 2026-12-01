@@ -3,16 +3,51 @@ import SwiftUI
 struct HistoryView: View {
     @ObservedObject var appState: AppState
 
+    /// Transcriptions and recordings that have no transcription yet, newest first.
+    private enum Entry: Identifiable {
+        case transcription(Transcription)
+        case recording(Recording)
+
+        var id: UUID {
+            switch self {
+            case .transcription(let t): return t.id
+            case .recording(let r): return r.id
+            }
+        }
+
+        var date: Date {
+            switch self {
+            case .transcription(let t): return t.date
+            case .recording(let r): return r.date
+            }
+        }
+    }
+
+    private var entries: [Entry] {
+        let transcriptionIDs = Set(appState.transcriptionHistory.map(\.id))
+        let pending = appState.recordings
+            .filter { $0.transcriptionID.map { !transcriptionIDs.contains($0) } ?? true }
+            .map(Entry.recording)
+        return (appState.transcriptionHistory.map(Entry.transcription) + pending)
+            .sorted { $0.date > $1.date }
+    }
+
     var body: some View {
         ScrollView {
-            if appState.transcriptionHistory.isEmpty {
-                Text("No transcriptions yet")
+            let entries = entries
+            if entries.isEmpty {
+                Text("No recordings yet")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 300)
             } else {
                 LazyVStack(spacing: 16) {
-                    ForEach(appState.transcriptionHistory) { item in
-                        HistoryRow(item: item, appState: appState)
+                    ForEach(entries) { entry in
+                        switch entry {
+                        case .transcription(let item):
+                            HistoryRow(item: item, appState: appState)
+                        case .recording(let recording):
+                            RecordingRow(recording: recording, appState: appState)
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -20,6 +55,81 @@ struct HistoryView: View {
             }
         }
         .navigationTitle("History")
+    }
+}
+
+/// A recording without a transcription: name, date, duration, mode, Transcribe.
+private struct RecordingRow: View {
+    let recording: Recording
+    @ObservedObject var appState: AppState
+
+    private var isTranscribing: Bool { appState.transcribingRecordingID == recording.id }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text(relativeTime(from: recording.date))
+                Text("·")
+                RecordingDurationText(recording: recording, appState: appState)
+                RecordingStatusBadge(status: recording.status)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+            Label(recording.name, systemImage: "waveform")
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !recording.isActive {
+                HStack(spacing: 8) {
+                    Menu {
+                        ForEach(appState.modes) { mode in
+                            Button(mode.name) { appState.setMode(mode, forRecording: recording.id) }
+                        }
+                    } label: {
+                        Label(recording.modeName ?? "Mode", systemImage: "chevron.up.chevron.down")
+                            .font(.caption)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                    }
+                    .glassEffect(.regular.interactive())
+                    .disabled(isTranscribing)
+
+                    Spacer()
+
+                    Button {
+                        Task { try? await appState.transcribeRecording(id: recording.id) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if isTranscribing {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "text.bubble")
+                            }
+                            Text("Transcribe")
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.blue)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                    }
+                    .glassEffect(.regular.tint(.blue.opacity(0.15)).interactive())
+                    .disabled(!appState.isModelLoaded || appState.transcribingRecordingID != nil)
+                }
+            }
+        }
+        .padding(16)
+        .contentShape(.rect(cornerRadius: 16))
+        .glassEffect(.clear, in: .rect(cornerRadius: 16))
+        .onTapGesture { appState.presentedRecordingID = recording.id }
+        .contextMenu {
+            if !recording.isActive {
+                Button(role: .destructive) {
+                    appState.deleteRecording(id: recording.id)
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            }
+        }
     }
 }
 
@@ -219,19 +329,20 @@ private struct HistoryRow: View {
         }
     }
 
-    private func relativeTime(from date: Date) -> String {
-        let seconds = Int(-date.timeIntervalSinceNow)
-        if seconds < 60 { return "Just now" }
-        let minutes = seconds / 60
-        if minutes == 1 { return "1 minute ago" }
-        if minutes < 60 { return "\(minutes) minutes ago" }
-        let hours = minutes / 60
-        if hours == 1 { return "1 hour ago" }
-        if hours < 24 { return "\(hours) hours ago" }
-        let days = hours / 24
-        if days == 1 { return "1 day ago" }
-        return "\(days) days ago"
-    }
+}
+
+fileprivate func relativeTime(from date: Date) -> String {
+    let seconds = Int(-date.timeIntervalSinceNow)
+    if seconds < 60 { return "Just now" }
+    let minutes = seconds / 60
+    if minutes == 1 { return "1 minute ago" }
+    if minutes < 60 { return "\(minutes) minutes ago" }
+    let hours = minutes / 60
+    if hours == 1 { return "1 hour ago" }
+    if hours < 24 { return "\(hours) hours ago" }
+    let days = hours / 24
+    if days == 1 { return "1 day ago" }
+    return "\(days) days ago"
 }
 
 // MARK: - Previews

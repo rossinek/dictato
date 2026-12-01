@@ -47,6 +47,31 @@ struct SettingsView: View {
                     .glassEffect(.regular, in: .rect(cornerRadius: 16))
                 }
 
+                // After Recording
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Recordings")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+
+                    NavigationLink {
+                        RecordingActionsSettingsView()
+                    } label: {
+                        HStack {
+                            Text("After Recording")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                        .contentShape(.rect)
+                    }
+                    .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                }
+
                 // iCloud
                 VStack(alignment: .leading, spacing: 12) {
                     Text("iCloud")

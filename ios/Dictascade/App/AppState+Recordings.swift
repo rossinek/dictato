@@ -1,0 +1,456 @@
+import ActivityKit
+import AVFoundation
+import Foundation
+import os
+import UIKit
+
+private let log = Logger(subsystem: "com.dictascade.app", category: "Recordings")
+
+/// Recording lifecycle: one engine for the record button, Siri/Shortcuts, the
+/// Control Center control and the Live Activity. Audio goes to disk as it is
+/// captured; transcription is a separate step (`transcribeRecording`).
+extension AppState {
+    enum StopTrigger {
+        /// The record button in the app: transcribe right away if the model is loaded.
+        case inApp
+        /// Live Activity, control, Siri/Shortcuts: no automatic transcription; a
+        /// notification is posted when the app isn't in the foreground.
+        case background
+    }
+
+    enum RecordingError: LocalizedError {
+        case microphoneDenied, notRecording, notFound, inProgress, alreadyTranscribed, anotherRecordingActive
+        case startFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .microphoneDenied: return "Microphone access is denied. Allow it in Settings → Dictascade."
+            case .notRecording: return "Nothing is being recorded"
+            case .notFound: return "Recording not found"
+            case .inProgress: return "The recording is still in progress. Stop it first."
+            case .alreadyTranscribed: return "This recording is already transcribed and can't be extended"
+            case .anotherRecordingActive: return "Another recording is in progress"
+            case .startFailed(let reason): return "Could not start recording: \(reason)"
+            }
+        }
+    }
+
+    var activeRecording: Recording? {
+        guard let activeRecordingID else { return nil }
+        return recordings.first { $0.id == activeRecordingID }
+    }
+
+    func recording(id: UUID) -> Recording? {
+        recordings.first { $0.id == id }
+    }
+
+    func fileURL(for recording: Recording) -> URL {
+        recordingsDirectoryURL.appendingPathComponent(recording.fileName)
+    }
+
+    func transcription(for recording: Recording) -> Transcription? {
+        guard let id = recording.transcriptionID else { return nil }
+        return transcriptionHistory.first { $0.id == id }
+    }
+
+    func setupRecorderCallbacks() {
+        recorder.onLevel = { [weak self] rms in
+            guard let self else { return }
+            self.audioLevels.append(rms)
+            if self.audioLevels.count > Self.audioLevelBarCount {
+                self.audioLevels.removeFirst(self.audioLevels.count - Self.audioLevelBarCount)
+            }
+        }
+        recorder.onInterruption = { [weak self] duration in
+            self?.handleInterruption(duration: duration)
+        }
+    }
+
+    // MARK: - Start / pause / resume
+
+    /// Starts a new recording, or returns the one in progress (resuming it if paused).
+    @discardableResult
+    func startRecording(modeID: UUID? = nil, name: String? = nil) throws -> Recording {
+        if let active = activeRecording {
+            if active.status == .paused { try resumeRecording(id: active.id) }
+            return activeRecording ?? active
+        }
+        guard AVAudioApplication.shared.recordPermission != .denied else { throw RecordingError.microphoneDenied }
+
+        let mode = modeID.flatMap { id in modes.first { $0.id == id } } ?? selectedMode
+        let now = Date()
+        let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let recording = Recording(
+            name: trimmedName.isEmpty ? Recording.defaultName(for: now) : trimmedName,
+            date: now, modeID: mode.id, modeName: mode.name
+        )
+        // The record is saved before the file exists, so a crash at any point
+        // leaves something the next launch can recover.
+        recordings.insert(recording, at: 0)
+        saveRecordings()
+
+        // An AudioRecordingIntent must show a Live Activity right away, or the
+        // system stops the recording.
+        startLiveActivity(for: recording)
+        do {
+            try recorder.start(fileURL: fileURL(for: recording))
+        } catch {
+            log.error("Start failed: \(error.localizedDescription)")
+            endLiveActivity()
+            recordings.removeAll { $0.id == recording.id }
+            try? FileManager.default.removeItem(at: fileURL(for: recording))
+            saveRecordings()
+            throw RecordingError.startFailed(error.localizedDescription)
+        }
+        activeRecordingID = recording.id
+        audioLevels = []
+        isRecording = true
+        isPaused = false
+        log.notice("Recording started: \(recording.id), mode \(mode.name)")
+        return recording
+    }
+
+    func pauseRecording() {
+        guard let id = activeRecordingID, let i = recordings.firstIndex(where: { $0.id == id }),
+              recordings[i].status == .recording else { return }
+        recordings[i].duration = recorder.stop()
+        recordings[i].status = .paused
+        isRecording = false
+        isPaused = true
+        updateLiveActivity(for: recordings[i], pausedAt: .now)
+        saveRecordings()
+        log.notice("Recording paused at \(String(format: "%.1f", self.recordings[i].duration)) s")
+    }
+
+    /// Resumes the paused recording, or continues an interrupted one from history
+    /// (appending to its file).
+    func resumeRecording(id: UUID) throws {
+        guard let i = recordings.firstIndex(where: { $0.id == id }) else { throw RecordingError.notFound }
+        if let activeRecordingID, activeRecordingID != id { throw RecordingError.anotherRecordingActive }
+        guard recordings[i].transcriptionID == nil else { throw RecordingError.alreadyTranscribed }
+        guard recordings[i].status != .recording else { return }
+
+        if recordingActivity == nil { startLiveActivity(for: recordings[i]) }
+        do {
+            try recorder.start(fileURL: fileURL(for: recordings[i]))
+        } catch {
+            log.error("Resume failed: \(error.localizedDescription)")
+            throw RecordingError.startFailed(error.localizedDescription)
+        }
+        recordings[i].status = .recording
+        activeRecordingID = id
+        isRecording = true
+        isPaused = false
+        updateLiveActivity(for: recordings[i], pausedAt: nil)
+        saveRecordings()
+        log.notice("Recording resumed: \(id)")
+    }
+
+    func togglePause() {
+        if isPaused {
+            guard let activeRecordingID else { return }
+            do { try resumeRecording(id: activeRecordingID) } catch { log.error("\(error.localizedDescription)") }
+        } else {
+            pauseRecording()
+        }
+    }
+
+    // MARK: - Stop
+
+    /// Stops the recording in progress and closes its file. Returns the finished recording.
+    @discardableResult
+    func stopRecording(trigger: StopTrigger) async -> Recording? {
+        guard let id = activeRecordingID, let i = recordings.firstIndex(where: { $0.id == id }) else { return nil }
+
+        // Finishing must survive the app being suspended right after a stop from
+        // the lock screen. Everything below is fast; whatever doesn't finish is
+        // recovered on the next launch (`recoverInterruptedRecordings`).
+        let taskID = UIApplication.shared.beginBackgroundTask(withName: "Finish recording") {
+            log.warning("Background time expired while finishing a recording")
+        }
+        defer { UIApplication.shared.endBackgroundTask(taskID) }
+
+        if recorder.isRunning {
+            recordings[i].duration = recorder.stop()
+        }
+        recordings[i].status = .finished
+        let recording = recordings[i]
+        activeRecordingID = nil
+        isRecording = false
+        isPaused = false
+        audioLevels = []
+        saveRecordings()
+        endLiveActivity()
+        log.notice("Recording finished: \(recording.id), \(String(format: "%.1f", recording.duration)) s")
+
+        await recordingDidEnd(recording, trigger: trigger)
+        return recording
+    }
+
+    /// Stops and deletes the recording in progress.
+    func discardRecording() {
+        guard let id = activeRecordingID else { return }
+        recorder.stop()
+        activeRecordingID = nil
+        isRecording = false
+        isPaused = false
+        audioLevels = []
+        endLiveActivity()
+        deleteRecording(id: id)
+        log.notice("Recording discarded")
+    }
+
+    private func handleInterruption(duration: TimeInterval) {
+        guard let id = activeRecordingID, let i = recordings.firstIndex(where: { $0.id == id }) else { return }
+        recordings[i].duration = duration
+        recordings[i].status = .interrupted
+        let recording = recordings[i]
+        activeRecordingID = nil
+        isRecording = false
+        isPaused = false
+        audioLevels = []
+        saveRecordings()
+        endLiveActivity()
+        log.notice("Recording interrupted: \(id), \(String(format: "%.1f", duration)) s kept")
+        Task { await recordingDidEnd(recording, trigger: .background) }
+    }
+
+    /// In the foreground: transcribe (record button) or show the recording with
+    /// the configured actions. Otherwise: post the "recording finished" notification.
+    private func recordingDidEnd(_ recording: Recording, trigger: StopTrigger) async {
+        if UIApplication.shared.applicationState == .active {
+            if trigger == .inApp, recording.status == .finished, isModelLoaded {
+                transcribeInApp(recordingID: recording.id)
+            } else {
+                presentedRecordingID = recording.id
+            }
+        } else {
+            await RecordingNotifications.shared.postEnded(recording)
+        }
+    }
+
+    /// Record button flow: transcribe with progress on the home screen, then show the result.
+    func transcribeInApp(recordingID: UUID) {
+        isTranscribing = true
+        transcriptionTask = Task {
+            defer {
+                isTranscribing = false
+                isPostProcessing = false
+            }
+            do {
+                let transcription = try await transcribeRecording(id: recordingID, showsProgress: true)
+                // Stopped from the recording sheet: it shows the transcript itself.
+                if presentedRecordingID == nil {
+                    lastTranscriptionResult = transcription
+                }
+            } catch is CancellationError {
+                log.info("Transcription cancelled")
+            } catch {
+                log.error("Transcription failed: \(error.localizedDescription)")
+                failedRecordingID = recordingID
+                isError = true
+            }
+        }
+    }
+
+    func cancelTranscription() {
+        guard isTranscribing || isPostProcessing else { return }
+        transcriptionTask?.cancel()
+        transcriptionTask = nil
+        isTranscribing = false
+        isPostProcessing = false
+        log.info("Transcription cancelled")
+    }
+
+    func dismissError() {
+        isError = false
+        failedRecordingID = nil
+        failedRecordingURL = nil
+    }
+
+    /// Shares the audio of the recording whose transcription failed.
+    func saveFailedRecording() {
+        guard let id = failedRecordingID, let recording = recording(id: id) else { return }
+        failedRecordingURL = fileURL(for: recording)
+    }
+
+    // MARK: - Transcription
+
+    /// Transcribes a finished recording with its mode (or `mode`), stores the
+    /// transcription in history and links it to the recording. Transcribing again
+    /// replaces the previous text.
+    @discardableResult
+    func transcribeRecording(id: UUID, mode: TranscriptionMode? = nil, showsProgress: Bool = false) async throws -> Transcription {
+        guard let recording = recording(id: id) else { throw RecordingError.notFound }
+        guard !recording.isActive else { throw RecordingError.inProgress }
+        guard let asrManager, isModelLoaded else { throw TranscriptionError.modelNotLoaded }
+        let mode = mode ?? recording.modeID.flatMap { modeID in modes.first { $0.id == modeID } } ?? selectedMode
+        guard let samples = loadAudioSamples(fileName: recording.fileName), !samples.isEmpty else {
+            throw TranscriptionError.fileLoadFailed
+        }
+
+        transcribingRecordingID = id
+        defer { transcribingRecordingID = nil }
+        log.info("Transcribing recording \(id): \(samples.count) samples, mode \(mode.name)")
+
+        let result = try await asrManager.transcribe(samples, source: .system)
+        try Task.checkCancellation()
+        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw TranscriptionError.emptyResult }
+
+        var processedText: String?
+        let trimmedPrompt = mode.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if mode.provider != .none, mode.provider == .appleIntelligence || mode.model != nil, !trimmedPrompt.isEmpty {
+            if showsProgress {
+                isTranscribing = false
+                isPostProcessing = true
+            }
+            do {
+                processedText = try await LLMService.postProcess(
+                    provider: mode.provider, model: mode.model,
+                    systemPrompt: trimmedPrompt, userMessage: text
+                )
+            } catch {
+                log.error("Post-processing failed: \(error.localizedDescription)")
+            }
+            try Task.checkCancellation()
+        }
+
+        // The recording may have been deleted meanwhile.
+        guard let r = recordings.firstIndex(where: { $0.id == id }) else { throw RecordingError.notFound }
+        let transcription: Transcription
+        if let existingID = recordings[r].transcriptionID,
+           let t = transcriptionHistory.firstIndex(where: { $0.id == existingID }) {
+            transcriptionHistory[t].text = text
+            transcriptionHistory[t].postProcessedText = processedText
+            transcriptionHistory[t].modeName = mode.name
+            transcription = transcriptionHistory[t]
+        } else {
+            transcription = Transcription(
+                text: text, postProcessedText: processedText, modeName: mode.name,
+                audioFileName: recording.fileName, recordingID: id, date: recording.date
+            )
+            let insertAt = transcriptionHistory.firstIndex { $0.date < recording.date } ?? transcriptionHistory.count
+            transcriptionHistory.insert(transcription, at: insertAt)
+        }
+        recordings[r].transcriptionID = transcription.id
+        recordings[r].modeID = mode.id
+        recordings[r].modeName = mode.name
+        saveHistory()
+        saveRecordings()
+        cleanupOldRecordings()
+        return transcription
+    }
+
+    // MARK: - Editing
+
+    func setMode(_ mode: TranscriptionMode, forRecording id: UUID) {
+        guard let i = recordings.firstIndex(where: { $0.id == id }) else { return }
+        recordings[i].modeID = mode.id
+        recordings[i].modeName = mode.name
+        saveRecordings()
+    }
+
+    func renameRecording(id: UUID, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let i = recordings.firstIndex(where: { $0.id == id }) else { return }
+        recordings[i].name = trimmed
+        saveRecordings()
+    }
+
+    /// Deletes an untranscribed recording (a transcribed one goes with its transcription).
+    func deleteRecording(id: UUID) {
+        guard id != activeRecordingID, let i = recordings.firstIndex(where: { $0.id == id }) else { return }
+        let recording = recordings.remove(at: i)
+        if let t = transcriptionHistory.firstIndex(where: { $0.recordingID == id }) {
+            transcriptionHistory[t].audioFileName = nil
+            transcriptionHistory[t].recordingID = nil
+            saveHistory()
+        }
+        try? FileManager.default.removeItem(at: fileURL(for: recording))
+        saveRecordings()
+    }
+
+    // MARK: - Persistence & recovery
+
+    private var recordingsFileURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = appSupport.appendingPathComponent("Dictascade", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("recordings.json")
+    }
+
+    func saveRecordings() {
+        do {
+            let data = try JSONEncoder().encode(recordings)
+            try data.write(to: recordingsFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            log.error("Failed to save recordings: \(error.localizedDescription)")
+        }
+    }
+
+    func loadRecordings() {
+        guard let data = try? Data(contentsOf: recordingsFileURL) else { return }
+        do {
+            recordings = try JSONDecoder().decode([Recording].self, from: data)
+        } catch {
+            log.error("Failed to decode recordings: \(error.localizedDescription)")
+        }
+    }
+
+    /// A recording still marked as recording/paused at launch belongs to a process
+    /// that was killed: fix its WAV header, keep the audio and mark it interrupted.
+    func recoverInterruptedRecordings() {
+        var changed = false
+        for i in recordings.indices where recordings[i].isActive {
+            let url = fileURL(for: recordings[i])
+            do {
+                recordings[i].duration = try CrashSafeWAVWriter.repair(url: url)
+                log.notice("Recovered recording \(self.recordings[i].id): \(String(format: "%.1f", self.recordings[i].duration)) s")
+            } catch {
+                log.error("Could not repair \(url.lastPathComponent): \(error.localizedDescription)")
+            }
+            recordings[i].status = .interrupted
+            changed = true
+        }
+        if changed { saveRecordings() }
+
+        // Live Activities left over from a killed process.
+        for activity in Activity<RecordingAttributes>.activities {
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
+    // MARK: - Live Activity
+
+    func startLiveActivity(for recording: Recording) {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            log.warning("Live Activities are disabled; the system may stop a recording started from an intent")
+            return
+        }
+        let attributes = RecordingAttributes(
+            recordingID: recording.id.uuidString,
+            recordingName: recording.name,
+            modeName: recording.modeName ?? ""
+        )
+        let state = RecordingAttributes.ContentState(timerStart: Date.now.addingTimeInterval(-recording.duration), pausedAt: nil)
+        do {
+            recordingActivity = try Activity.request(attributes: attributes, content: .init(state: state, staleDate: nil), pushType: nil)
+        } catch {
+            log.error("Failed to start Live Activity: \(error.localizedDescription)")
+        }
+    }
+
+    func updateLiveActivity(for recording: Recording, pausedAt: Date?) {
+        guard let recordingActivity else { return }
+        let reference = pausedAt ?? .now
+        let state = RecordingAttributes.ContentState(timerStart: reference.addingTimeInterval(-recording.duration), pausedAt: pausedAt)
+        Task { await recordingActivity.update(.init(state: state, staleDate: nil)) }
+    }
+
+    func endLiveActivity() {
+        guard let recordingActivity else { return }
+        self.recordingActivity = nil
+        Task { await recordingActivity.end(nil, dismissalPolicy: .immediate) }
+    }
+}
