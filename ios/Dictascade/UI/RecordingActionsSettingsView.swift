@@ -7,6 +7,7 @@ struct RecordingActionsSettingsView: View {
     @AppStorage(AppState.keepTranscriptKey) private var keepTranscript = true
     @AppStorage(HeadsetStopControl.enabledKey) private var stopWithAirPods = true
     @AppStorage(RecordingNotifications.transcriptReadyKey) private var notifyTranscriptReady = false
+    @AppStorage(RecordingNotifications.hideTranscriptInForegroundKey) private var hideInForeground = true
 
     var body: some View {
         Form {
@@ -39,8 +40,11 @@ struct RecordingActionsSettingsView: View {
                     .onChange(of: notifyTranscriptReady) { _, on in
                         if on { Task { await RecordingNotifications.shared.requestAuthorization() } }
                     }
+                if notifyTranscriptReady {
+                    Toggle("Hide While Dictascade Is Open", isOn: $hideInForeground)
+                }
             } footer: {
-                Text("Posts a \"\(RecordingNotifications.transcriptReadyTitle)\" notification after each transcription. To run a shortcut afterwards, also on a locked iPhone: in Shortcuts, create an automation When a Notification Is Received from Dictascade with this title, and use Get Recording in it for the transcript.")
+                Text("Posts a \"\(RecordingNotifications.transcriptReadyTitle)\" notification after each transcription. To run a shortcut afterwards, also on a locked iPhone: in Shortcuts, create an automation When a Notification Is Received from Dictascade with this title, and use Get Recording in it for the transcript. Hide While Dictascade Is Open skips the banner when you are in the app.")
             }
         }
         .navigationTitle("After Recording")

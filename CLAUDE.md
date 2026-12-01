@@ -10,7 +10,7 @@ A minimal SuperWhisper clone. Records speech and transcribes it locally.
 │   ├── Dictascade/ # Source code
 │   ├── project.yml # XcodeGen spec
 │   └── ExportOptions.plist
-├── ios/            # iOS app (FluidAudio/Parakeet TDT v3)
+├── ios/            # iOS app (FluidAudio/Parakeet Ultra or TDT v3)
 │   ├── Dictascade/ # Source code
 │   └── project.yml # XcodeGen spec
 ├── scripts/        # Build & notarize scripts
@@ -152,7 +152,7 @@ xcodebuild -project Dictascade.xcodeproj -scheme Dictascade -destination 'generi
 
 #### Entry Point
 - `DictascadeApp.swift` — SwiftUI `@main` app. `TabView` with Home, History, Settings tabs + file import action. `AppDelegate` sets the notification delegate at launch.
-- `AppState.swift` — `@MainActor` singleton (`AppState.shared`). Owns FluidAudio `AsrManager`, transcription history, modes. All state flows through here. The recording lifecycle lives in `AppState+Recordings.swift`.
+- `AppState.swift` — `@MainActor` singleton (`AppState.shared`). Owns FluidAudio `AsrManager`, transcription history, modes. One Parakeet model for the whole app (Settings → Transcription Model, `ParakeetModel`, `parakeetModel`: Ultra by default, or TDT V3; not per mode as on macOS) — switching waits until nothing loads or transcribes, then unloads and loads the other (downloading it the first time). Transcription and vocabulary rescoring (`transcribeSamples`) work like macOS's `transcribeWithFluidAudio`. All state flows through here. The recording lifecycle lives in `AppState+Recordings.swift`.
 
 #### Recording & Transcription Flow (Voice Memos–style background recorder)
 1. Every start goes through `AppState.startRecording(modeID:name:)`: the record button, `dictascade://record`, Shortcuts and the Siri phrase (`StartRecordingIntent`, no parameters and no result — with either, Siri asks to unlock) and the Control Center / lock screen / Action Button control (`RecordControlIntent`, starts or stops). The model does not have to be loaded.
@@ -163,7 +163,7 @@ xcodebuild -project Dictascade.xcodeproj -scheme Dictascade -destination 'generi
 6. `transcribeRecording(id:mode:)` runs Parakeet (+ LLM post-processing by the recording's mode, changeable until then), stores a `Transcription` with `recordingID` and links it back. Recordings without a transcription are listed in History with a Transcribe button and are kept forever; audio of transcribed ones is kept for the 5 newest.
 7. Live Activity / Dynamic Island (`DictascadeWidget`): name, `Text(timerInterval:pauseTime:)` timer, decorative waveform, round stop button — a `Link` to `dictascade://stop`: it opens the app, which waits until active, stops (`.inApp`), transcribes, copies and ends the activity. After a stop in the background (control, Siri, Shortcuts) the activity shows `phase` `.transcribing`, then `.transcribed` (preview + copy badge) and is **ended** with `dismissalPolicy: .after(1 h)`, so it stays only on the lock screen (an ended activity leaves the Dynamic Island at once); Settings → Show Transcript on Lock Screen (`keepTranscriptOnLockScreen`, on by default) — off ends it as soon as the transcript is ready. Tapping it (`widgetURL` `dictascade://copy?id=<recordingID>`) opens the app, which copies (or shows the recording when Copy Transcript is off) and ends it. Intents shared with the widget extension live in `Shared/` and do their work only in the app (`#if !WIDGET_EXTENSION`).
 8. AirPods / Beats mute gesture (stem press) stops the recording, also in the background (`HeadsetStopControl`): iOS mutes the app input and posts `AVAudioApplication.inputMuteStateChangeNotification`; we unmute and stop (`.background` trigger). iOS delivers the gesture only to a `.voiceChat` session, so `BackgroundRecorder.sessionMode` is `.voiceChat` (voice processing) while Settings → After Recording → Stop with AirPods (`stopWithAirPods`, on by default) is on, `.measurement` (raw input) when off — with `.measurement` nothing arrived. `MPRemoteCommandCenter` Play/Pause never arrived (the app plays nothing, so it isn't Now Playing).
-9. Notifications: "Recording didn't start" (lock screen control refused, see below) and, with Settings → After Recording → Notify When Transcript Is Ready (`notifyTranscriptReady`, off by default), "Transcript ready" after every automatic transcription. It exists to run a shortcut after a stop on a locked phone: an iOS 27 Shortcuts automation "When a notification is received" from Dictascade filtered on the title runs while locked (tested with a Siri-started recording stopped by AirPods), and Get Recording in it returns the transcript. A shortcut that loops on Is Recording works from Control Center or the Shortcuts app, but Siri ends a shortcut that keeps waiting.
+9. Notifications: "Recording didn't start" (lock screen control refused, see below) and, with Settings → After Recording → Notify When Transcript Is Ready (`notifyTranscriptReady`, off by default), "Transcript ready" after every transcription (Hide While Dictascade Is Open, `hideTranscriptNotificationInForeground`, on by default: `willPresent` returns no options for it in the foreground). It exists to run a shortcut after a stop on a locked phone: an iOS 27 Shortcuts automation "When a notification is received" from Dictascade filtered on the title runs while locked (tested with a Siri-started recording stopped by AirPods), and Get Recording in it returns the transcript. A shortcut that loops on Is Recording works from Control Center or the Shortcuts app, but Siri ends a shortcut that keeps waiting.
 
 #### Key Files
 ```
@@ -198,7 +198,7 @@ ios/Dictascade/
 ```
 
 #### Dependencies (SPM via project.yml)
-- **FluidAudio** — Parakeet TDT v3 CoreML model download, loading, and transcription
+- **FluidAudio** — Parakeet Ultra / TDT v3 CoreML model download, loading, and transcription; pinned to the same revision as macOS (Ultra needs it)
 
 #### Deep Links
 - `dictascade://record` — opens app and starts recording with current mode

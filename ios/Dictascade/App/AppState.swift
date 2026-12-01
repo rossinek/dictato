@@ -58,7 +58,8 @@ class AppState: ObservableObject {
     @Published var lastTranscriptionResult: Transcription?
     @Published var failedRecordingURL: URL?
     @Published var pendingDeepLink: DeepLink?
-    @Published var audioLevels: [Float] = []
+    /// Microphone levels for the waveform (not published per buffer).
+    let audioLevelMeter = AudioLevelMeter()
     @Published var recordings: [Recording] = []
     @Published var activeRecordingID: UUID? {
         didSet { if activeRecordingID == nil { HeadsetStopControl.shared.deactivate() } }
@@ -69,14 +70,18 @@ class AppState: ObservableObject {
     /// Recording whose transcription failed (offered for sharing in the error state).
     var failedRecordingID: UUID?
 
-    static let audioLevelBarCount = 48
-
     var selectedMode: TranscriptionMode {
         modes[min(selectedModeIndex, modes.count - 1)]
     }
 
     var asrManager: AsrManager?
+    /// The Parakeet model `asrManager` was loaded with.
+    var loadedParakeetModel: ParakeetModel?
     private var ctcModels: CtcModels?
+    // Vocabulary rescoring after transcription (as on macOS).
+    private var ctcSpotter: CtcKeywordSpotter?
+    private var vocabularyRescorer: VocabularyRescorer?
+    private var customVocabularyContext: CustomVocabularyContext?
     var transcriptionTask: Task<Void, Never>?
     var recordingActivity: Activity<RecordingAttributes>?
     let recorder = BackgroundRecorder()
@@ -255,7 +260,9 @@ class AppState: ObservableObject {
             modelLoadingFraction = 0
             log.info("Phase: checking models")
 
-            let models = try await AsrModels.downloadAndLoad(version: .v3) { [weak self] progress in
+            let parakeetModel = ParakeetModel.selected
+            log.notice("Loading \(parakeetModel.title, privacy: .public)")
+            let models = try await AsrModels.downloadAndLoad(version: parakeetModel.asrVersion) { [weak self] progress in
                 Task { @MainActor in
                     guard let self else { return }
 
@@ -321,9 +328,10 @@ class AppState: ObservableObject {
             log.info("Phase: initializing ASR manager (\(String(format: "%.0f%%", self.modelLoadingFraction * 100)))")
 
             let manager = AsrManager(config: .default)
-            try await manager.initialize(models: models)
+            try await manager.loadModels(models)
 
             self.asrManager = manager
+            self.loadedParakeetModel = parakeetModel
 
             // Apply vocabulary boosting if configured
             let vocab = UserDefaults.standard.string(forKey: "vocabulary") ?? ""
@@ -351,17 +359,40 @@ class AppState: ObservableObject {
         }
     }
 
+    /// Settings → Transcription Model: loads the chosen model once nothing is
+    /// loading or transcribing (downloading it first if needed).
+    func selectParakeetModel(_ model: ParakeetModel) {
+        guard model != ParakeetModel.selected else { return }
+        ParakeetModel.selected = model
+        Task { await reloadASRIfModelChanged() }
+    }
+
+    private func reloadASRIfModelChanged() async {
+        await asrInitialization?.value
+        while transcribingRecordingID != nil || isTranscribing || reTranscribingID != nil || isFileTranscribing {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        guard let loaded = loadedParakeetModel, loaded != ParakeetModel.selected else {
+            // Nothing loaded yet: the next load uses the selected model.
+            return
+        }
+        log.notice("Switching from \(loaded.title, privacy: .public) to \(ParakeetModel.selected.title, privacy: .public)")
+        if let asrManager { await asrManager.cleanup() }
+        asrManager = nil
+        loadedParakeetModel = nil
+        isModelLoaded = false
+        asrInitialization = nil
+        await ensureASRInitialized()
+    }
+
     // MARK: - Vocabulary Boosting
 
     func configureVocabulary(_ text: String) {
-        guard let manager = asrManager else {
-            log.info("Vocabulary: no ASR manager loaded, skipping")
-            return
-        }
-
         let terms = parseVocabularyTerms(text)
         guard !terms.isEmpty else {
-            manager.disableVocabularyBoosting()
+            ctcSpotter = nil
+            vocabularyRescorer = nil
+            customVocabularyContext = nil
             log.info("Vocabulary: disabled (no terms)")
             return
         }
@@ -392,15 +423,48 @@ class AppState: ObservableObject {
                 }
 
                 let vocab = CustomVocabularyContext(terms: tokenizedTerms, minSimilarity: 0.8)
-                try await manager.configureVocabularyBoosting(
+                let spotter = CtcKeywordSpotter(models: ctcModels, blankId: ctcModels.vocabulary.count)
+                let rescorer = try await VocabularyRescorer.create(
+                    spotter: spotter,
                     vocabulary: vocab,
-                    ctcModels: ctcModels
+                    config: VocabularyRescorer.Config(spotterRescueEnabled: false),
+                    ctcModelDirectory: CtcModels.defaultCacheDirectory(for: ctcModels.variant)
                 )
+                self.ctcSpotter = spotter
+                self.vocabularyRescorer = rescorer
+                self.customVocabularyContext = vocab
                 log.info("Vocabulary: configured \(tokenizedTerms.count) terms")
             } catch {
                 log.error("Vocabulary: configuration failed: \(error)")
             }
         }
+    }
+
+    /// Parakeet with a fresh decoder state, then vocabulary rescoring when terms
+    /// are configured (same as macOS; 0.85 avoids partial span matches).
+    func transcribeSamples(_ samples: [Float], with manager: AsrManager) async throws -> String {
+        var decoderState = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
+        let result = try await manager.transcribe(samples, decoderState: &decoderState)
+        var text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let spotter = ctcSpotter, let rescorer = vocabularyRescorer, let vocab = customVocabularyContext,
+           let tokenTimings = result.tokenTimings, !tokenTimings.isEmpty {
+            do {
+                let spot = try await spotter.spotKeywordsWithLogProbs(audioSamples: samples, customVocabulary: vocab)
+                if !spot.logProbs.isEmpty {
+                    let output = rescorer.ctcTokenRescore(
+                        transcript: text, tokenTimings: tokenTimings, logProbs: spot.logProbs,
+                        frameDuration: spot.frameDuration, minSimilarity: 0.85
+                    )
+                    if output.wasModified {
+                        text = output.text
+                        log.info("Vocabulary: applied \(output.replacements.count) replacement(s)")
+                    }
+                }
+            } catch {
+                log.error("Vocabulary rescoring failed: \(error)")
+            }
+        }
+        return text
     }
 
     private func parseVocabularyTerms(_ text: String) -> [CustomVocabularyTerm] {
@@ -484,8 +548,8 @@ class AppState: ObservableObject {
             throw TranscriptionError.modelNotLoaded
         }
 
-        let result = try await asrManager.transcribe(samples, source: .system)
-        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let result = try await transcribeSamples(samples, with: asrManager)
+        let text = result.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             throw TranscriptionError.emptyResult
         }
@@ -544,8 +608,8 @@ class AppState: ObservableObject {
 
             do {
                 guard let asrManager else { return }
-                let result = try await asrManager.transcribe(samples, source: .system)
-                let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let result = try await transcribeSamples(samples, with: asrManager)
+                let text = result.trimmingCharacters(in: .whitespacesAndNewlines)
 
                 guard !text.isEmpty else {
                     log.warning("File transcription returned empty text")
@@ -688,8 +752,8 @@ class AppState: ObservableObject {
 
             do {
                 guard let asrManager else { return }
-                let result = try await asrManager.transcribe(samples, source: .system)
-                let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let result = try await transcribeSamples(samples, with: asrManager)
+                let text = result.trimmingCharacters(in: .whitespacesAndNewlines)
 
                 guard !text.isEmpty else { return }
 

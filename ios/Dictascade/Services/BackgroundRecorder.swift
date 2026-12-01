@@ -24,8 +24,8 @@ final class BackgroundRecorder {
         }
     }
 
-    /// RMS level of each captured buffer, delivered on the main queue.
-    var onLevel: ((Float) -> Void)?
+    /// Captured audio (16 kHz mono, -1...1) for the level meter, on the main queue.
+    var onSamples: (([Float]) -> Void)?
     /// Capture stopped by the system; the file is already closed. Passes the
     /// file's duration in seconds. Main queue.
     var onInterruption: ((TimeInterval) -> Void)?
@@ -162,8 +162,8 @@ final class BackgroundRecorder {
             throw RecorderError.converterUnavailable
         }
         input.installTap(onBus: 0, bufferSize: 1024, format: inFormat,
-                         block: Self.makeTap(converter: converter, outFormat: outFormat, writer: writer) { [weak self] rms in
-            self?.onLevel?(rms)
+                         block: Self.makeTap(converter: converter, outFormat: outFormat, writer: writer) { [weak self] samples in
+            self?.onSamples?(samples)
         })
         engine.prepare()
         do {
@@ -209,7 +209,7 @@ final class BackgroundRecorder {
         converter: AVAudioConverter,
         outFormat: AVAudioFormat,
         writer: CrashSafeWAVWriter,
-        level: @escaping (Float) -> Void
+        samples: @escaping ([Float]) -> Void
     ) -> AVAudioNodeTapBlock {
         let ratio = outFormat.sampleRate / converter.inputFormat.sampleRate
         return { buffer, _ in
@@ -227,15 +227,10 @@ final class BackgroundRecorder {
                 return buffer
             }
             guard status != .error, let channel = out.int16ChannelData else { return }
-            writer.append(UnsafeBufferPointer(start: channel[0], count: Int(out.frameLength)))
-
-            var rms: Float = 0
-            if let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 {
-                var sum: Float = 0
-                for i in 0..<Int(buffer.frameLength) { sum += samples[i] * samples[i] }
-                rms = sqrt(sum / Float(buffer.frameLength))
-            }
-            DispatchQueue.main.async { level(rms) }
+            let converted = UnsafeBufferPointer(start: channel[0], count: Int(out.frameLength))
+            writer.append(converted)
+            let floats = converted.map { Float($0) / 32768 }
+            DispatchQueue.main.async { samples(floats) }
         }
     }
 

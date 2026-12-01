@@ -52,6 +52,15 @@ final class RecordingNotifications: NSObject, UNUserNotificationCenterDelegate {
         UserDefaults.standard.bool(forKey: transcriptReadyKey)
     }
 
+    /// Settings → After Recording → Hide While Dictascade Is Open: the banner is
+    /// not shown when the transcript is ready in the foreground.
+    static let hideTranscriptInForegroundKey = "hideTranscriptNotificationInForeground"
+    static let transcriptIdentifierPrefix = "transcript-"
+
+    nonisolated static var hideTranscriptInForeground: Bool {
+        UserDefaults.standard.object(forKey: hideTranscriptInForegroundKey) as? Bool ?? true
+    }
+
     /// Posted after every automatic transcription, in the foreground too, so an
     /// automation filtered on the title fires however the recording was stopped.
     func postTranscriptReady(recordingID: UUID, recordingName: String, text: String) async {
@@ -62,7 +71,7 @@ final class RecordingNotifications: NSObject, UNUserNotificationCenterDelegate {
         content.body = String(text.prefix(300))
         content.threadIdentifier = "transcripts"
         content.userInfo = ["recordingID": recordingID.uuidString]
-        let request = UNNotificationRequest(identifier: "transcript-\(recordingID.uuidString)", content: content, trigger: nil)
+        let request = UNNotificationRequest(identifier: "\(Self.transcriptIdentifierPrefix)\(recordingID.uuidString)", content: content, trigger: nil)
         do {
             try await center.add(request)
             log.notice("Transcript ready notification posted (app state \(UIApplication.shared.applicationState.rawValue))")
@@ -81,6 +90,9 @@ final class RecordingNotifications: NSObject, UNUserNotificationCenterDelegate {
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        DispatchQueue.main.async { completionHandler([.banner, .list, .sound]) }
+        // Called only while the app is in the foreground.
+        let hidden = notification.request.identifier.hasPrefix(Self.transcriptIdentifierPrefix)
+            && Self.hideTranscriptInForeground
+        DispatchQueue.main.async { completionHandler(hidden ? [] : [.banner, .list, .sound]) }
     }
 }

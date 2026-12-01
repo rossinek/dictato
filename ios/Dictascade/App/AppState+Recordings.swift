@@ -58,12 +58,8 @@ extension AppState {
     }
 
     func setupRecorderCallbacks() {
-        recorder.onLevel = { [weak self] rms in
-            guard let self else { return }
-            self.audioLevels.append(rms)
-            if self.audioLevels.count > Self.audioLevelBarCount {
-                self.audioLevels.removeFirst(self.audioLevels.count - Self.audioLevelBarCount)
-            }
+        recorder.onSamples = { [weak self] samples in
+            self?.audioLevelMeter.append(samples)
         }
         recorder.onInterruption = { [weak self] duration in
             self?.handleInterruption(duration: duration)
@@ -125,7 +121,7 @@ extension AppState {
             throw RecordingError.startFailed(error.localizedDescription)
         }
         RecordingSounds.shared.playStart()
-        audioLevels = []
+        audioLevelMeter.reset()
         isRecording = true
         isPaused = false
         log.notice("Recording started: \(recording.id), mode \(mode.name)")
@@ -170,6 +166,7 @@ extension AppState {
             throw RecordingError.startFailed(error.localizedDescription)
         }
         RecordingSounds.shared.playStart()
+        audioLevelMeter.reset()
         recordings[i].status = .recording
         activeRecordingID = id
         isRecording = true
@@ -215,7 +212,7 @@ extension AppState {
         activeRecordingID = nil
         isRecording = false
         isPaused = false
-        audioLevels = []
+        audioLevelMeter.reset()
         saveRecordings()
         // Stopped in the background: the Live Activity stays, shows the transcription
         // progress and then the transcript (see AppState+AutoTranscription.swift).
@@ -241,7 +238,7 @@ extension AppState {
         activeRecordingID = nil
         isRecording = false
         isPaused = false
-        audioLevels = []
+        audioLevelMeter.reset()
         endLiveActivity()
         deleteRecording(id: id)
         log.notice("Recording discarded")
@@ -255,7 +252,7 @@ extension AppState {
         activeRecordingID = nil
         isRecording = false
         isPaused = false
-        audioLevels = []
+        audioLevelMeter.reset()
         saveRecordings()
         endLiveActivity()
         log.notice("Recording interrupted: \(id), \(String(format: "%.1f", duration)) s kept")
@@ -360,10 +357,10 @@ extension AppState {
             try await Task.sleep(for: .seconds(1))
             rawText = mock
         } else {
-            rawText = try await asrManager.transcribe(samples, source: .system).text
+            rawText = try await transcribeSamples(samples, with: asrManager)
         }
         #else
-        rawText = try await asrManager.transcribe(samples, source: .system).text
+        rawText = try await transcribeSamples(samples, with: asrManager)
         #endif
         try Task.checkCancellation()
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)

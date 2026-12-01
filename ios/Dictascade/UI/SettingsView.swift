@@ -7,6 +7,7 @@ struct SettingsView: View {
     @AppStorage("vocabulary") private var vocabulary = ""
     @AppStorage("iCloudModeSync") private var iCloudModeSync = true
     @State private var pendingConflictItem: PendingConflict?
+    @State private var parakeetModel = ParakeetModel.selected
 
     fileprivate static let languages: [(String?, String)] = [
         (nil, "Auto-detect"),
@@ -45,6 +46,34 @@ struct SettingsView: View {
                         apiKeyRow(title: "Groq", text: $groqKey)
                     }
                     .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                }
+
+                // Transcription model (one for the whole app)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Transcription Model")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+
+                    Picker("Transcription Model", selection: Binding(
+                        get: { parakeetModel },
+                        set: { model in
+                            parakeetModel = model
+                            appState.selectParakeetModel(model)
+                        }
+                    )) {
+                        ForEach(ParakeetModel.allCases) { model in
+                            Text(model.title).tag(model)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(12)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 16))
+
+                    Text("Used for every recording and file. Switching downloads the model the first time.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
                 }
 
                 // After Recording

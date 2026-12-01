@@ -63,7 +63,7 @@ struct HomeView: View {
                     .transition(.offset(y: -24).combined(with: .opacity))
             } else if isLandscape {
                 HStack(spacing: 0) {
-                    AudioVisualizerView(levels: appState.audioLevels)
+                    AudioVisualizerView(meter: appState.audioLevelMeter)
                         .opacity(appState.isRecording ? 1 : 0)
                         .animation(.easeInOut(duration: 0.3), value: appState.isRecording)
                         .frame(maxWidth: .infinity)
@@ -76,9 +76,9 @@ struct HomeView: View {
                 .transition(.scale(scale: 1.2).combined(with: .opacity))
             } else {
                 VStack {
-                    AudioVisualizerView(levels: appState.audioLevels)
-                        .frame(height: 100)
-                        .padding(.vertical, 32)
+                    AudioVisualizerView(meter: appState.audioLevelMeter)
+                        .frame(height: 180)
+                        .padding(.vertical, 12)
                         .opacity(appState.isRecording ? 1 : 0)
                         .animation(.easeInOut(duration: 0.3), value: appState.isRecording)
                     buttonRow

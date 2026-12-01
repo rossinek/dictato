@@ -8,7 +8,8 @@ options:
 packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio.git
-    from: "0.12.2"
+    # Same revision as macOS (adds Parakeet Ultra).
+    revision: "6f7938938f1580d1abee28dd980b5f79da5f794c"
 
 targets:
   Dictascade:
@@ -23,7 +24,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Dictascade/Resources/Dictascade.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: com.dictascade.app
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: 7
+        CURRENT_PROJECT_VERSION: 8
         SWIFT_VERSION: "5.9"
         DEVELOPMENT_TEAM: H7B584W2D6
         CODE_SIGN_STYLE: Automatic
@@ -43,7 +44,7 @@ targets:
         INFOPLIST_FILE: DictascadeWidget/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.dictascade.app.widget
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: 7
+        CURRENT_PROJECT_VERSION: 8
         SWIFT_VERSION: "5.9"
         DEVELOPMENT_TEAM: H7B584W2D6
         CODE_SIGN_STYLE: Automatic
