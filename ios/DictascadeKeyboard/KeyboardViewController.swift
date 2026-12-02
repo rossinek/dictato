@@ -56,7 +56,7 @@ final class KeyboardViewController: UIInputViewController {
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         log.error("Memory warning, footprint \(MemoryFootprint.megabytes) MB, available \(MemoryFootprint.availableMegabytes) MB")
-        model.note = "Memory warning (\(MemoryFootprint.megabytes) MB)"
+        model.receivedMemoryWarning()
     }
 
     /// Space and return keys: typed as is.
@@ -100,6 +100,10 @@ final class KeyboardModel: ObservableObject {
     @Published var showsModelLoading = false
     /// Why the keyboard can't dictate, shown briefly before it switches back.
     @Published var note = ""
+    /// iOS warned about memory: shown for a few seconds in the "loading
+    /// model" line, never over the memory stats.
+    @Published var showsMemoryWarning = false
+    private var memoryWarningHide: Task<Void, Never>?
     var hasFullAccess = true
 
     weak var controller: KeyboardViewController?
@@ -136,6 +140,16 @@ final class KeyboardModel: ObservableObject {
     }
 
     deinit { memoryTimer?.invalidate() }
+
+    func receivedMemoryWarning() {
+        showsMemoryWarning = true
+        memoryWarningHide?.cancel()
+        memoryWarningHide = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            self?.showsMemoryWarning = false
+        }
+    }
 
     /// Every time the keyboard is shown: record right away, load the model
     /// meanwhile (transcription waits for it).
@@ -347,6 +361,7 @@ struct KeyboardView: View {
         .animation(.smooth(duration: 0.3), value: model.note)
         .animation(.smooth(duration: 0.3), value: model.memoryLine)
         .animation(.smooth(duration: 0.4), value: model.showsModelLoading)
+        .animation(.smooth(duration: 0.4), value: model.showsMemoryWarning)
         // While recording the whole keyboard stops it (buttons take precedence).
         // Fully transparent pixels of a keyboard get no touches.
         .background(Color.black.opacity(0.001))
@@ -365,7 +380,11 @@ struct KeyboardView: View {
     private var header: some View {
         ZStack {
             VStack(spacing: 1) {
-                statLine("loading model", visible: model.showsModelLoading)
+                ZStack {
+                    statLine("loading model", visible: model.showsModelLoading)
+                    statLine("memory warning", visible: model.showsMemoryWarning && !model.showsModelLoading,
+                             style: Color.orange.opacity(0.55))
+                }
                 statLine(model.memoryLine, visible: true)
             }
             .opacity(model.note.isEmpty ? 1 : 0)
@@ -453,10 +472,10 @@ struct KeyboardView: View {
     }
 
     /// Reserves its line even when hidden, so the others never move.
-    private func statLine(_ text: String, visible: Bool) -> some View {
+    private func statLine(_ text: String, visible: Bool, style: Color = .primary.opacity(0.22)) -> some View {
         Text(text.isEmpty ? " " : text)
             .font(.caption2.monospacedDigit())
-            .foregroundStyle(Color.primary.opacity(0.22))
+            .foregroundStyle(style)
             .lineLimit(1)
             .contentTransition(.numericText())
             .opacity(visible ? 1 : 0)
