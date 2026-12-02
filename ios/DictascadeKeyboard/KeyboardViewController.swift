@@ -10,14 +10,15 @@ private let log = Logger(subsystem: "com.dictascade.app", category: "Keyboard")
 /// is inserted at the cursor and the keyboard switches back to the next one
 /// (the system keyboard when the list is "Polish, Dictascade").
 final class KeyboardViewController: UIInputViewController {
-    private let model = KeyboardModel()
+    private let model = KeyboardModel.shared
     private var hosting: UIHostingController<KeyboardView>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         model.controller = self
 
-        // The capture web view has to live in the keyboard's window.
+        // The capture web view has to live in the keyboard's window (moved
+        // from the previous controller's view, if any).
         let webView = model.capture.webView
         webView.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
         view.addSubview(webView)
@@ -75,6 +76,12 @@ final class KeyboardViewController: UIInputViewController {
 
 @MainActor
 final class KeyboardModel: ObservableObject {
+    /// One per process: iOS creates a new controller every time the keyboard
+    /// is shown, and per-controller models (each with its own Parakeet) were
+    /// never freed, so the footprint grew with every use until jetsam.
+    /// Shared, the model loads once and is ready on every later show.
+    static let shared = KeyboardModel()
+
     enum Phase: Equatable {
         /// Not recording: after an error, or before the first start.
         case idle
@@ -102,10 +109,13 @@ final class KeyboardModel: ObservableObject {
     private var memoryTimer: Timer?
     private var returnAfterNote: Task<Void, Never>?
     private let haptics = UIImpactFeedbackGenerator(style: .soft)
+    /// Bumped on every show: a transcript finished after the keyboard was
+    /// hidden belongs to the previous text field and is dropped.
+    private var session = 0
 
     private enum ModelState { case notLoaded, loading, loaded, failed }
 
-    init() {
+    private init() {
         capture.onEvent = { [weak self] event in self?.handle(event) }
         updateDiagnostics()
         memoryTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -118,6 +128,7 @@ final class KeyboardModel: ObservableObject {
     /// Every time the keyboard is shown: record right away, load the model
     /// meanwhile (transcription waits for it).
     func appeared() {
+        session += 1
         returnAfterNote?.cancel()
         note = ""
         haptics.prepare()
@@ -128,10 +139,8 @@ final class KeyboardModel: ObservableObject {
     /// Switched away or the text field lost focus: drop the recording.
     func disappeared() {
         returnAfterNote?.cancel()
-        if phase == .starting || phase.isRecording {
-            capture.stop()
-            phase = .idle
-        }
+        if phase == .starting || phase.isRecording { capture.stop() }
+        phase = .idle
     }
 
     private func startRecording() {
@@ -224,9 +233,14 @@ final class KeyboardModel: ObservableObject {
         }
         phase = .transcribing
         let start = Date()
+        let session = session
         Task {
             do {
                 let text = try await transcriber.transcribe(samples)
+                guard session == self.session else {
+                    log.notice("Transcript dropped: the keyboard was hidden")
+                    return
+                }
                 let elapsed = Date().timeIntervalSince(start)
                 log.notice("Transcribed \(String(format: "%.1f", seconds)) s in \(String(format: "%.2f", elapsed)) s, footprint \(MemoryFootprint.megabytes) MB")
                 phase = .idle
@@ -234,6 +248,7 @@ final class KeyboardModel: ObservableObject {
                 returnToSystemKeyboard()
             } catch {
                 if error is KeyboardTranscriber.TranscriberError { modelState = .failed }
+                guard session == self.session else { return }
                 fail(Self.reason(for: error))
             }
             updateDiagnostics()
