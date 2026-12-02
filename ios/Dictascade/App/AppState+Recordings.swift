@@ -79,6 +79,8 @@ extension AppState {
             return activeRecording ?? active
         }
         guard AVAudioApplication.shared.recordPermission != .denied else { throw RecordingError.microphoneDenied }
+        // One audio session: the keyboard's open microphone gives way.
+        KeyboardDictation.shared.close()
 
         let mode = modeID.flatMap { id in modes.first { $0.id == id } } ?? selectedMode
         let now = Date()
@@ -411,6 +413,24 @@ extension AppState {
         saveRecordings()
         cleanupOldRecordings()
         return transcription
+    }
+
+    /// Stores a transcript made outside `transcribeRecording` (the keyboard's
+    /// dictations: no mode, no post-processing) and links it to its recording.
+    func storeTranscript(_ text: String, forRecording id: UUID, modeName: String) {
+        guard let r = recordings.firstIndex(where: { $0.id == id }) else { return }
+        let recording = recordings[r]
+        let transcription = Transcription(
+            text: text, postProcessedText: nil, modeName: modeName,
+            audioFileName: recording.fileName, recordingID: id, date: recording.date
+        )
+        let insertAt = transcriptionHistory.firstIndex { $0.date < recording.date } ?? transcriptionHistory.count
+        transcriptionHistory.insert(transcription, at: insertAt)
+        recordings[r].transcriptionID = transcription.id
+        recordings[r].modeName = modeName
+        saveHistory()
+        saveRecordings()
+        cleanupOldRecordings()
     }
 
     // MARK: - Editing

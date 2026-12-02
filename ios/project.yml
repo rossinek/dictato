@@ -60,6 +60,7 @@ targets:
     sources:
       - DictascadeKeyboard
       - Shared/AppGroup.swift
+      - Shared/KeyboardLink.swift
       - Shared/CompiledModelCachePruner.swift
       - Dictascade/Services/VocabularyTerms.swift
     settings:

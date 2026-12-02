@@ -75,5 +75,7 @@ extension AppState {
         activeRecordingID == nil && transcribingRecordingID == nil && reTranscribingID == nil
             && !isTranscribing && !isPostProcessing && !isFileTranscribing
             && intentsInProgress == 0 && autoTranscriptions.isEmpty
+            // The keyboard's microphone is open (recording or ready for the next dictation).
+            && !KeyboardDictation.shared.isActive
     }
 }

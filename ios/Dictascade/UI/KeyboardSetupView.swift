@@ -6,6 +6,10 @@ struct KeyboardSetupView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var keyboardAdded = false
     @State private var modelShared = false
+    @AppStorage(KeyboardLink.recordingModeKey, store: AppGroup.defaults)
+    private var recordingMode = KeyboardLink.RecordingMode.app.rawValue
+    @AppStorage(KeyboardLink.micReadyKey, store: AppGroup.defaults)
+    private var micReadySeconds = KeyboardLink.defaultMicReadySeconds
 
     var body: some View {
         Form {
@@ -41,6 +45,34 @@ struct KeyboardSetupView: View {
                 Text("Use")
             } footer: {
                 Text("The text is typed at the cursor and your keyboard comes back. The keyboard uses the model selected in Settings, detects the language and applies your vocabulary.")
+            }
+
+            Section {
+                Picker("Recording", selection: $recordingMode) {
+                    Text("In Dictascade").tag(KeyboardLink.RecordingMode.app.rawValue)
+                    Text("In the Keyboard").tag(KeyboardLink.RecordingMode.webView.rawValue)
+                }
+                .pickerStyle(.segmented)
+                if recordingMode == KeyboardLink.RecordingMode.app.rawValue {
+                    Picker("Keep Microphone Ready", selection: $micReadySeconds) {
+                        Text("Off").tag(0)
+                        Text("5 seconds").tag(5)
+                        Text("10 seconds").tag(10)
+                        Text("30 seconds").tag(30)
+                        Text("1 minute").tag(60)
+                        Text("5 minutes").tag(300)
+                        Text("15 minutes").tag(900)
+                        Text("1 hour").tag(3600)
+                    }
+                }
+            } header: {
+                Text("Recording")
+            } footer: {
+                if recordingMode == KeyboardLink.RecordingMode.app.rawValue {
+                    Text("Dictascade records and transcribes for the keyboard, and every dictation is saved in History. Starting opens Dictascade for a moment and returns to the app you are typing in. After a dictation the microphone stays open for Keep Microphone Ready (orange dot, nothing is recorded), so the next one starts without leaving the app.")
+                } else {
+                    Text("The keyboard records and transcribes by itself, without opening Dictascade. Nothing is saved in History. Needs more memory than older iPhones give a keyboard.")
+                }
             }
         }
         .navigationTitle("Dictation Keyboard")

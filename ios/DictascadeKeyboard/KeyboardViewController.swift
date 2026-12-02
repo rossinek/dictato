@@ -43,6 +43,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        model.controller = self
         model.hasFullAccess = hasFullAccess
         model.returnKeyType = textDocumentProxy.returnKeyType ?? .default
         model.appeared()
@@ -50,6 +51,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        // An older controller going away after a newer one is on screen.
+        guard model.controller === self else { return }
         model.disappeared()
     }
 
@@ -57,6 +60,25 @@ final class KeyboardViewController: UIInputViewController {
         super.didReceiveMemoryWarning()
         log.error("Memory warning, footprint \(MemoryFootprint.megabytes) MB, available \(MemoryFootprint.availableMegabytes) MB")
         model.receivedMemoryWarning()
+    }
+
+    /// Opens the containing app. `extensionContext.open` doesn't work in a
+    /// keyboard; `UIApplication` is in the responder chain (needs Full Access).
+    func open(_ url: URL, completion: @escaping (Bool) -> Void) {
+        let selector = NSSelectorFromString("openURL:options:completionHandler:")
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let application = current as? UIApplication, application.responds(to: selector) {
+                typealias Function = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, (@convention(block) (Bool) -> Void)?) -> Void
+                let function = unsafeBitCast(application.method(for: selector), to: Function.self)
+                function(application, selector, url as NSURL, [:]) { opened in
+                    DispatchQueue.main.async { completion(opened) }
+                }
+                return
+            }
+            responder = current.next
+        }
+        completion(false)
     }
 
     /// Space and return keys: typed as is.
@@ -130,12 +152,36 @@ final class KeyboardModel: ObservableObject {
 
     private enum ModelState { case notLoaded, loading, loaded, failed }
 
+    /// Who records: the app (opened once, then from the background) or the
+    /// keyboard itself through the web view, as chosen in the app's settings.
+    private enum Backend { case none, app, web }
+    private var backend: Backend = .none
+    /// The dictation the app is asked to record.
+    private var request: String?
+    private var isVisible = false
+    /// From opening Dictascade until the keyboard is shown again (in between
+    /// it disappears, which must not cancel the recording).
+    private var openingApp = false
+    /// The keyboard was hidden while the app records: cancelled shortly after,
+    /// unless the keyboard is shown again.
+    private var pendingCancel: Task<Void, Never>?
+    private var appStartTimeout: Task<Void, Never>?
+    private var levelFile: KeyboardLink.LevelFile?
+    private var levelTimer: Timer?
+
     private init() {
         CompiledModelCachePruner.pruneIfBinaryChanged()
         capture.onEvent = { [weak self] event in self?.handle(event) }
+        HostApp.install()
+        KeyboardLink.observe(KeyboardLink.statusNotification) { [weak self] in
+            MainActor.assumeIsolated { self?.appStatusChanged() }
+        }
         updateDiagnostics()
         memoryTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.updateDiagnostics() }
+            Task { @MainActor in
+                self?.updateDiagnostics()
+                self?.watchApp()
+            }
         }
     }
 
@@ -151,41 +197,252 @@ final class KeyboardModel: ObservableObject {
         }
     }
 
-    /// Every time the keyboard is shown: record right away, load the model
-    /// meanwhile (transcription waits for it).
+    /// Every time the keyboard is shown: record right away.
     func appeared() {
         session += 1
+        isVisible = true
         returnAfterNote?.cancel()
         note = ""
         haptics.prepare()
-        preload()
-        if phase == .idle && modelState != .failed { startRecording() }
+        HostApp.refresh()
+        // Shown again right after it was hidden (iOS replaces the controller
+        // when the host app comes back): the app's recording goes on.
+        let resumed = pendingCancel != nil
+        pendingCancel?.cancel()
+        pendingCancel = nil
+        if backend == .app, openingApp || resumed {
+            // Back from Dictascade, which opened the microphone.
+            openingApp = false
+            if let status = KeyboardLink.readStatus(), status.isFresh, status.request == request,
+               status.phase == .recording {
+                if phase.isRecording { startLevel() } else { appStatusChanged() }
+                return
+            }
+            // Still starting: its status or the timeout decides.
+            if phase == .starting, appStartTimeout != nil { return }
+            phase = .idle
+        }
+        if phase == .idle { startRecording() }
     }
 
     /// Switched away or the text field lost focus: drop the recording.
     func disappeared() {
+        isVisible = false
         returnAfterNote?.cancel()
-        if phase == .starting || phase.isRecording { capture.stop() }
+        switch backend {
+        case .app:
+            stopLevel()
+            // Dictascade is coming to the front to open the microphone; the
+            // recording is picked up when the keyboard is shown again.
+            if openingApp { return }
+            appStartTimeout?.cancel()
+            appStartTimeout = nil
+            if phase == .starting || phase.isRecording {
+                // Not at once: hide and show come in any order around an app switch.
+                pendingCancel = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(700))
+                    guard !Task.isCancelled, let self else { return }
+                    self.pendingCancel = nil
+                    KeyboardLink.post(KeyboardLink.cancelNotification)
+                    self.phase = .idle
+                }
+                return
+            }
+        case .web:
+            if phase == .starting || phase.isRecording { capture.stop() }
+        case .none:
+            break
+        }
         phase = .idle
     }
 
     private func startRecording() {
         phase = .starting
-        capture.start()
+        appStartTimeout?.cancel()
+        appStartTimeout = nil
+        // Settings → Dictation Keyboard → Recording; no fallback between the two.
+        guard KeyboardLink.RecordingMode.current == .app else {
+            startInKeyboard()
+            return
+        }
+        // Without Full Access the keyboard can neither open the app nor write
+        // to the App Group.
+        guard hasFullAccess else {
+            backend = .app
+            fail("Turn on Full Access for Dictascade")
+            return
+        }
+        let request = UUID().uuidString
+        self.request = request
+        backend = .app
+        if let status = KeyboardLink.readStatus(), status.isFresh, status.phase != .off {
+            // The app's microphone is open: no app switch.
+            KeyboardLink.writeRequest(request)
+            KeyboardLink.post(KeyboardLink.startNotification)
+            waitForApp(seconds: 1.2) { [weak self] in self?.openApp(request: request) }
+        } else {
+            openApp(request: request)
+        }
+    }
+
+    /// Dictascade opens the microphone in the foreground and comes straight
+    /// back to the host app (which it has to know).
+    private func openApp(request: String) {
+        Task {
+            // The arbiter answers `HostApp.refresh()` within a few ms.
+            for _ in 0..<8 where HostApp.bundleID == nil {
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            guard request == self.request, phase == .starting, isVisible else { return }
+            guard let host = HostApp.bundleID, !KeyboardLink.unreturnableHosts.contains(host),
+                  let url = KeyboardLink.launchURL(request: request, host: host), let controller
+            else {
+                // Dictascade couldn't come back here after opening the microphone.
+                log.error("Host app unknown or not an app (\(HostApp.bundleID ?? "-", privacy: .public))")
+                fail("Dictascade can't record here")
+                return
+            }
+            waitForApp(seconds: 6) { [weak self] in self?.appDidNotStart() }
+            openingApp = true
+            controller.open(url) { [weak self] opened in
+                guard let self, !opened, request == self.request, self.phase == .starting else { return }
+                log.error("Dictascade didn't open")
+                self.appDidNotStart()
+            }
+        }
+    }
+
+    private func waitForApp(seconds: Double, otherwise: @escaping () -> Void) {
+        appStartTimeout?.cancel()
+        appStartTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            self.appStartTimeout = nil
+            // Hidden: decided when the keyboard is shown again.
+            guard self.phase == .starting, self.backend == .app, self.isVisible else { return }
+            otherwise()
+        }
+    }
+
+    private func appDidNotStart() {
+        appStartTimeout?.cancel()
+        appStartTimeout = nil
+        openingApp = false
+        // If the app starts late after all, nobody is waiting for its recording.
+        KeyboardLink.post(KeyboardLink.discardNotification)
+        guard isVisible else {
+            phase = .idle
+            return
+        }
+        fail("Dictascade didn't start")
+    }
+
+    /// The keyboard records and transcribes by itself (hidden web view).
+    private func startInKeyboard() {
+        backend = .web
+        request = nil
+        phase = .starting
+        preload()
+        if modelState != .failed { capture.start() }
+    }
+
+    /// The app wrote a new status (also polled, in case a notification is lost).
+    private func appStatusChanged() {
+        guard backend == .app, let status = KeyboardLink.readStatus(), status.request == request else { return }
+        switch status.phase {
+        case .recording:
+            guard phase == .starting, isVisible, status.isFresh else { return }
+            appStartTimeout?.cancel()
+            appStartTimeout = nil
+            phase = .recording(since: status.since ?? Date())
+            haptics.impactOccurred()
+            startLevel()
+        case .done:
+            guard phase == .transcribing else { return }
+            phase = .idle
+            if let text = status.text, !text.isEmpty { controller?.insert(text) }
+            returnToSystemKeyboard()
+        case .failed:
+            guard phase != .idle else { return }
+            fail(status.error ?? "Recording failed")
+        case .off:
+            guard phase.isRecording || phase == .transcribing else { return }
+            fail("Dictascade stopped recording")
+        case .ready, .transcribing:
+            break
+        }
+    }
+
+    /// Every 0.5 s: tells the app the keyboard is still there, notices an app
+    /// that died (stale heartbeat).
+    private func watchApp() {
+        guard backend == .app else { return }
+        if phase.isRecording { KeyboardLink.touchKeyboardAlive() }
+        guard phase.isRecording || phase == .transcribing else { return }
+        if let status = KeyboardLink.readStatus(), status.isFresh {
+            appStatusChanged()
+        } else {
+            fail("Dictascade stopped recording")
+        }
+    }
+
+    private func startLevel() {
+        KeyboardLink.touchKeyboardAlive()
+        if levelFile == nil { levelFile = KeyboardLink.LevelFile(writing: false) }
+        levelTimer?.invalidate()
+        levelTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.meter.level = self.levelFile?.read() ?? 0
+            }
+        }
+    }
+
+    private func stopLevel() {
+        levelTimer?.invalidate()
+        levelTimer = nil
+        meter.level = 0
     }
 
     /// The whole keyboard is the stop button while recording (only then).
     func stop() {
         guard phase.isRecording else { return }
         haptics.impactOccurred()
-        capture.stop()
+        if backend == .app {
+            stopLevel()
+            phase = .transcribing
+            KeyboardLink.post(KeyboardLink.stopNotification)
+        } else {
+            capture.stop()
+        }
     }
 
     /// Discards the recording and goes back to the system keyboard.
     func cancel() {
-        if phase == .starting || phase.isRecording { capture.stop() }
+        abandon(discard: true)
         phase = .idle
         returnToSystemKeyboard()
+    }
+
+    /// Stops whoever is recording, without a transcript.
+    private func abandon(discard: Bool = false) {
+        switch backend {
+        case .app:
+            appStartTimeout?.cancel()
+            appStartTimeout = nil
+            pendingCancel?.cancel()
+            pendingCancel = nil
+            openingApp = false
+            if phase == .starting || phase.isRecording {
+                // ✕ deletes the recording; otherwise the app keeps it in History.
+                KeyboardLink.post(discard ? KeyboardLink.discardNotification : KeyboardLink.cancelNotification)
+            }
+            stopLevel()
+        case .web:
+            if phase == .starting || phase.isRecording { capture.stop() }
+        case .none:
+            break
+        }
     }
 
     func returnToSystemKeyboard() {
@@ -197,7 +454,7 @@ final class KeyboardModel: ObservableObject {
     /// keyboard, so a broken setup never keeps the keyboard recording.
     private func fail(_ reason: String) {
         log.error("Keyboard: \(reason, privacy: .public)")
-        if phase == .starting || phase.isRecording { capture.stop() }
+        abandon()
         phase = .idle
         note = reason
         returnAfterNote?.cancel()
@@ -230,6 +487,10 @@ final class KeyboardModel: ObservableObject {
     }
 
     private func handle(_ event: WebAudioCapture.Event) {
+        guard backend == .web else {
+            if case .started = event { capture.stop() }
+            return
+        }
         switch event {
         case .started:
             // Cancelled while the microphone was opening.

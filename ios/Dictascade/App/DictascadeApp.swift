@@ -26,6 +26,8 @@ struct DictascadeApp: App {
                     SplashView()
                         .transition(.opacity)
                 }
+
+                KeyboardReturnHint()
             }
             .preferredColorScheme(.dark)
             .animation(.easeOut(duration: 0.3), value: showSplash)
@@ -52,6 +54,9 @@ struct DictascadeApp: App {
                             await appState.waitUntilActive()
                             await appState.stopRecording(trigger: .inApp)
                         }
+                    case "keyboard":
+                        // The dictation keyboard: record here, go back to the host app.
+                        KeyboardDictation.shared.handle(url: url)
                     case "copy":
                         // The transcript on the lock screen.
                         let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
@@ -62,6 +67,32 @@ struct DictascadeApp: App {
                         break
                     }
                 }
+        }
+    }
+}
+
+/// Shown when the app couldn't go back to the app the keyboard was used in.
+struct KeyboardReturnHint: View {
+    @ObservedObject private var dictation = KeyboardDictation.shared
+
+    var body: some View {
+        if dictation.showsReturnHint {
+            VStack(spacing: 14) {
+                Image(systemName: "arrow.uturn.backward.circle.fill")
+                    .font(.system(size: 44))
+                Text("Recording for the keyboard")
+                    .font(.headline)
+                Text("Swipe right along the bottom edge to go back to the app you were typing in.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("Cancel", role: .cancel) { dictation.dismissReturnHint(cancelRecording: true) }
+                    .buttonStyle(.bordered)
+            }
+            .padding(28)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.ultraThinMaterial)
+            .transition(.opacity)
         }
     }
 }

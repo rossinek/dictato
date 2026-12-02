@@ -107,6 +107,7 @@ class AppState: ObservableObject {
         cleanupOldRecordings()
         setupRecorderCallbacks()
         observeBackgroundExit()
+        KeyboardDictation.shared.observeKeyboard()
     }
 
     private func setupModeSync() {
