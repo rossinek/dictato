@@ -389,12 +389,13 @@ class AppState: ObservableObject {
     // MARK: - Vocabulary Boosting
 
     func configureVocabulary(_ text: String) {
-        let terms = parseVocabularyTerms(text)
+        let terms = VocabularyTerms.parse(text)
         guard !terms.isEmpty else {
             ctcSpotter = nil
             vocabularyRescorer = nil
             customVocabularyContext = nil
             log.info("Vocabulary: disabled (no terms)")
+            Task { await KeyboardModelSharing.shareVocabulary("") }
             return
         }
 
@@ -435,6 +436,7 @@ class AppState: ObservableObject {
                 self.vocabularyRescorer = rescorer
                 self.customVocabularyContext = vocab
                 log.info("Vocabulary: configured \(tokenizedTerms.count) terms")
+                await KeyboardModelSharing.shareVocabulary(text)
             } catch {
                 log.error("Vocabulary: configuration failed: \(error)")
             }
@@ -466,23 +468,6 @@ class AppState: ObservableObject {
             }
         }
         return text
-    }
-
-    private func parseVocabularyTerms(_ text: String) -> [CustomVocabularyTerm] {
-        text.split(whereSeparator: \.isNewline)
-            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
-            .map { line in
-                if let colon = line.firstIndex(of: ":") {
-                    let word = String(line[..<colon]).trimmingCharacters(in: .whitespaces)
-                    let aliases = String(line[line.index(after: colon)...])
-                        .split(separator: ",")
-                        .map { String($0).trimmingCharacters(in: .whitespaces) }
-                        .filter { !$0.isEmpty }
-                    return CustomVocabularyTerm(text: word, aliases: aliases.isEmpty ? nil : aliases)
-                }
-                return CustomVocabularyTerm(text: line)
-            }
     }
 
     /// Fix trailing commas in CTC config.json that cause JSON parsing failures.

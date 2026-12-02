@@ -165,6 +165,13 @@ xcodebuild -project Dictascade.xcodeproj -scheme Dictascade -destination 'generi
 8. AirPods / Beats mute gesture (stem press) stops the recording, also in the background (`HeadsetStopControl`): iOS mutes the app input and posts `AVAudioApplication.inputMuteStateChangeNotification`; we unmute and stop (`.background` trigger). iOS delivers the gesture only to a `.voiceChat` session, so `BackgroundRecorder.sessionMode` is `.voiceChat` (voice processing) while Settings → After Recording → Stop with AirPods (`stopWithAirPods`, on by default) is on, `.measurement` (raw input) when off — with `.measurement` nothing arrived. `MPRemoteCommandCenter` Play/Pause never arrived (the app plays nothing, so it isn't Now Playing).
 9. Notifications: "Recording didn't start" (lock screen control refused, see below) and "Transcript ready" per Settings → After Recording → Transcript Notification (`transcriptNotification`: Off, After AirPods Stop (default) — only recordings stopped with the mute gesture (`StopTrigger.headset`, passed to `startAutoTranscription` as `stoppedWithHeadset`, not persisted) — or Always) (Hide While Dictascade Is Open, `hideTranscriptNotificationInForeground`, on by default: `willPresent` returns no options for it in the foreground). It exists to run a shortcut after a stop on a locked phone: an iOS 27 Shortcuts automation "When a notification is received" from Dictascade filtered on the title runs while locked (tested with a Siri-started recording stopped by AirPods), and Get Recording in it returns the transcript. A shortcut that loops on Is Recording works from Control Center or the Shortcuts app, but Siri ends a shortcut that keeps waiting.
 
+#### Dictation keyboard (`DictascadeKeyboard` extension)
+"Globe = Record": with the keyboard list set to "your keyboard + Dictascade", the globe switches to the dictation keyboard, which starts recording at once (`viewDidAppear`); tap anywhere or the red button stops, Parakeet transcribes inside the extension, `textDocumentProxy.insertText` types at the cursor and `advanceToNextInputMode()` brings the system keyboard back; ✕ discards and returns. Settings → Dictation Keyboard (`KeyboardSetupView`) explains the setup and shows whether the keyboard is added (global `AppleKeyboards` defaults, undocumented) and the model shared. One fixed configuration: the model selected in the app, language auto-detect, vocabulary, no modes or LLM post-processing.
+- **Microphone:** a keyboard can't record with `AVAudioSession` (no entitlement). `WebAudioCapture` uses `getUserMedia` in a hidden 1×1 pt `WKWebView` (alpha 0.01, must stay in the keyboard's window, `https://dictascade-keyboard.invalid/` base URL for a secure origin, `requestMediaCapturePermissionFor` → `.grant`); WebKit records in its own processes with the containing app's microphone permission. Undocumented — re-check on every iOS update. The page downsamples to 16 kHz Int16 (base64 chunks) and stops the microphone itself after 3 s without a heartbeat. Loudness for the UI comes from an `AnalyserNode` (~30 Hz) relative to an adaptive noise floor; the analyser must be in the chain to the destination or WebKit leaves its data frozen. The simulator's microphone delivers a constant ~-22 dB signal, so the glow can only be judged on a device.
+- **Model:** the app APFS-clones the loaded Parakeet model (`KeyboardModelSharing.share`) and, with vocabulary terms, the CTC model and the vocabulary text (`shareVocabulary`) into App Group `group.com.dictascade.app` (`Shared/AppGroup.swift`); the keyboard never downloads. `KeyboardTranscriber` loads them (iPhone 15 Pro: ~45 MB footprint of ~176 MB, 10 s of audio in 0.15 s) and rescores like `transcribeSamples`. `VocabularyTerms` parses the vocabulary for both.
+- **Errors:** a short reason (no shared model, microphone access off / Full Access off, transcription failed) is shown, then after 3 s the keyboard switches back, so a broken setup never keeps recording on the next text field.
+- **UI:** 209 pt tall: the panel's top edge matches the system keyboard (iPhone 17, iOS 26; the default height of a custom keyboard is only 172 pt). Red Liquid Glass stop button (92 pt) that swells slightly with the voice over a soft glow, the timer on its left; neutral glass with a round spinner (`RingSpinner`, an arc on a faint track driven by the per-frame clock) while waiting for the microphone (and the model on the first start; the button and tap-to-stop are off then, ✕ still discards) and while transcribing; phase changes ease per frame (`VoiceDynamics`). Glass space and return keys at the native keys' places, plus a ✕ (discard) key mirroring return on the left of space (`NativeKeyRow`, measured on a 402 pt screen and scaled to the width; the native row ends 3.7 pt below the area a custom keyboard can draw in and the system clips anything past it, even with `clipsToBounds` off, so our full-height keys sit on the bottom edge, 3.7 pt higher); return shows the field's `returnKeyType`. Faint stats, one line each with its place reserved (they only fade): "loading model" (only when loading takes over 0.6 s) and memory used · free; an error reason replaces them. Light haptics on start and stop. Fully transparent pixels of a keyboard get no touches, hence `Color.black.opacity(0.001)`.
+
 #### Key Files
 ```
 ios/Dictascade/
@@ -190,11 +197,19 @@ ios/Dictascade/
 │   ├── CrashSafeWAVWriter.swift  # Streaming WAV writer + header repair after a crash
 │   ├── RecordingNotifications.swift # "Recording didn't start" and "Transcript ready" notifications + delegate
 │   ├── LLMService.swift          # OpenAI/Groq post-processing (shared with macOS)
-│   └── PermissionsService.swift  # iOS microphone permission
+│   ├── PermissionsService.swift  # iOS microphone permission
+│   ├── KeyboardModelSharing.swift # Clones models + vocabulary into the App Group for the keyboard
+│   └── VocabularyTerms.swift     # Vocabulary text parser (app and keyboard)
 ├── Resources/
 │   └── Info.plist                # Mic usage, URL scheme (dictascade://)
 ├── Assets.xcassets/              # Asset catalog
 └── AppIcon.icon/                 # Layered app icon (Icon Composer format)
+ios/Dictascade/UI/KeyboardSetupView.swift # Settings → Dictation Keyboard
+ios/DictascadeKeyboard/           # Keyboard extension
+├── KeyboardViewController.swift  # Controller, KeyboardModel (phases, errors), KeyboardView, glow
+├── WebAudioCapture.swift         # getUserMedia capture in a hidden WKWebView
+└── KeyboardTranscriber.swift     # Parakeet + vocabulary from the App Group, memory footprint
+ios/Shared/AppGroup.swift         # App Group identifier, keys, model directories
 ```
 
 #### Dependencies (SPM via project.yml)

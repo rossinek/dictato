@@ -14,6 +14,7 @@ private let log = Logger(subsystem: "com.dictascade.app", category: "KeyboardCap
 final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate {
     enum Event {
         case started(sampleRate: Double, latency: TimeInterval)
+        /// Loudness above the room's noise floor, 0…1, ~30 Hz.
         case level(Float)
         case failed(String)
         case stopped
@@ -104,7 +105,8 @@ final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
                     samples.append(Float(value) / 32768)
                 }
             }
-            if let level = body["level"] as? Double { onEvent?(.level(Float(level))) }
+        case "level":
+            onEvent?(.level(Float(body["level"] as? Double ?? 0)))
         case "started":
             let rate = body["sampleRate"] as? Double ?? 0
             let latency = startRequestedAt.map { Date().timeIntervalSince($0) } ?? 0
@@ -127,7 +129,7 @@ final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
     /// microphone itself when the keyboard stops sending heartbeats for 3 s.
     private static let html = """
     <!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body><script>
-    let ctx = null, stream = null, node = null, source = null, lastBeat = Date.now(), carry = 0;
+    let ctx = null, stream = null, node = null, source = null, analyser = null, meter = null, lastBeat = Date.now(), carry = 0;
     function post(m) { window.webkit.messageHandlers.capture.postMessage(m); }
     function captureHeartbeat() { lastBeat = Date.now(); }
     setInterval(() => { if (stream && Date.now() - lastBeat > 3000) stopCapture(); }, 500);
@@ -144,8 +146,6 @@ final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
         node.onaudioprocess = (e) => {
           const input = e.inputBuffer.getChannelData(0);
           const out = [];
-          let sum = 0;
-          for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
           let pos = carry;
           for (; pos < input.length; pos += ratio) {
             const i = Math.floor(pos), f = pos - i;
@@ -158,9 +158,31 @@ final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
           const bytes = new Uint8Array(pcm.buffer);
           let bin = '';
           for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-          post({ type: 'chunk', data: btoa(bin), level: Math.sqrt(sum / input.length) });
+          post({ type: 'chunk', data: btoa(bin) });
         };
-        source.connect(node);
+        analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.3;
+        // In the chain: WebKit doesn't process a node that doesn't lead to
+        // the destination (its data stays frozen).
+        source.connect(analyser);
+        analyser.connect(node);
+        const wave = new Float32Array(analyser.fftSize);
+        const unit = (db, lo, hi) => Math.max(0, Math.min(1, (db - lo) / (hi - lo)));
+        // Loudness above the room's noise floor: the floor follows quiet
+        // moments at once and rises only 3 dB/s, so speech barely lifts it.
+        let floor = null;
+        meter = setInterval(() => {
+          analyser.getFloatTimeDomainData(wave);
+          let sum = 0;
+          for (let i = 0; i < wave.length; i++) sum += wave[i] * wave[i];
+          const db = 10 * Math.log10(sum / wave.length + 1e-12);
+          // Skip digital silence while the input starts.
+          if (db > -100) floor = floor === null ? db : Math.min(db, floor + 3 * 0.033);
+          if (floor === null) floor = -70;
+          const level = unit(db, Math.max(floor, -70) + 4, Math.max(floor, -70) + 36);
+          post({ type: 'level', level });
+        }, 33);
         node.connect(ctx.destination);
         stream.getAudioTracks()[0].onended = () => stopCapture();
         post({ type: 'started', sampleRate: ctx.sampleRate });
@@ -171,7 +193,8 @@ final class WebAudioCapture: NSObject, WKScriptMessageHandler, WKUIDelegate, WKN
     }
     function stopCapture() {
       if (!stream) return;
-      try { node && node.disconnect(); source && source.disconnect(); } catch (e) {}
+      if (meter) { clearInterval(meter); meter = null; }
+      try { node && node.disconnect(); source && source.disconnect(); analyser && analyser.disconnect(); } catch (e) {}
       stream.getTracks().forEach(t => t.stop());
       stream = null;
       if (ctx) { ctx.close(); ctx = null; }

@@ -29,4 +29,27 @@ enum KeyboardModelSharing {
             }
         }.value
     }
+
+    /// Vocabulary for the keyboard; the CTC model it needs is cloned with it.
+    static func shareVocabulary(_ text: String) async {
+        await Task.detached(priority: .utility) {
+            let hasTerms = !VocabularyTerms.parse(text).isEmpty
+            if hasTerms {
+                let source = CtcModels.defaultCacheDirectory(for: .ctc110m)
+                guard let destination = AppGroup.modelsDirectory(folderName: source.lastPathComponent) else { return }
+                if !CtcModels.modelsExist(at: destination) {
+                    do {
+                        try? FileManager.default.removeItem(at: destination)
+                        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try FileManager.default.copyItem(at: source, to: destination)
+                        log.notice("Shared the CTC vocabulary model with the keyboard")
+                    } catch {
+                        log.error("Sharing the CTC model with the keyboard failed: \(error.localizedDescription)")
+                        return
+                    }
+                }
+            }
+            AppGroup.defaults?.set(hasTerms ? text : "", forKey: AppGroup.keyboardVocabularyKey)
+        }.value
+    }
 }

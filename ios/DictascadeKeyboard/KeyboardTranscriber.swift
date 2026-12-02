@@ -5,17 +5,24 @@ import os
 private let log = Logger(subsystem: "com.dictascade.app", category: "KeyboardASR")
 
 /// Parakeet inside the keyboard extension, from the model files the app shares
-/// through the App Group (the keyboard never downloads).
+/// through the App Group (the keyboard never downloads), plus vocabulary
+/// rescoring when the app shared terms (same as the app).
 actor KeyboardTranscriber {
     enum TranscriberError: LocalizedError {
         case noSharedModel
         var errorDescription: String? { "Open Dictascade once to share the model with the keyboard." }
     }
 
+    private struct Vocabulary {
+        let spotter: CtcKeywordSpotter
+        let rescorer: VocabularyRescorer
+        let context: CustomVocabularyContext
+    }
+
     private var manager: AsrManager?
     private var loadTask: Task<AsrManager, Error>?
-
-    var isLoaded: Bool { manager != nil }
+    private var vocabulary: Vocabulary?
+    private var vocabularyText = ""
 
     /// The model the app shared (`ParakeetModel.rawValue`).
     static var sharedModel: (version: AsrModelVersion, name: String)? {
@@ -47,6 +54,7 @@ actor KeyboardTranscriber {
             let manager = try await task.value
             self.manager = manager
             loadTask = nil
+            await loadVocabulary()
             return manager
         } catch {
             loadTask = nil
@@ -56,9 +64,64 @@ actor KeyboardTranscriber {
 
     func transcribe(_ samples: [Float]) async throws -> String {
         let manager = try await load()
+        await loadVocabulary()
         var decoderState = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
         let result = try await manager.transcribe(samples, decoderState: &decoderState)
-        return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let vocabulary, let tokenTimings = result.tokenTimings, !tokenTimings.isEmpty {
+            do {
+                let spot = try await vocabulary.spotter.spotKeywordsWithLogProbs(
+                    audioSamples: samples, customVocabulary: vocabulary.context)
+                if !spot.logProbs.isEmpty {
+                    // 0.85 avoids partial span matches (as in the app).
+                    let output = vocabulary.rescorer.ctcTokenRescore(
+                        transcript: text, tokenTimings: tokenTimings, logProbs: spot.logProbs,
+                        frameDuration: spot.frameDuration, minSimilarity: 0.85)
+                    if output.wasModified {
+                        text = output.text
+                        log.notice("Vocabulary: \(output.replacements.count) replacement(s)")
+                    }
+                }
+            } catch {
+                log.error("Vocabulary rescoring failed: \(error.localizedDescription)")
+            }
+        }
+        return text
+    }
+
+    /// (Re)builds the rescorer when the shared vocabulary changed; failures
+    /// only disable rescoring.
+    private func loadVocabulary() async {
+        let text = AppGroup.defaults?.string(forKey: AppGroup.keyboardVocabularyKey) ?? ""
+        guard text != vocabularyText else { return }
+        vocabularyText = text
+        vocabulary = nil
+        let terms = VocabularyTerms.parse(text)
+        guard !terms.isEmpty,
+              let directory = AppGroup.modelsDirectory(
+                  folderName: CtcModels.defaultCacheDirectory(for: .ctc110m).lastPathComponent),
+              CtcModels.modelsExist(at: directory)
+        else { return }
+        do {
+            let start = Date()
+            let models = try await CtcModels.loadDirect(from: directory, variant: .ctc110m)
+            let tokenizer = try await CtcTokenizer.load(from: directory)
+            let tokenized = terms.compactMap { term -> CustomVocabularyTerm? in
+                let ids = tokenizer.encode(term.text)
+                guard !ids.isEmpty else { return nil }
+                return CustomVocabularyTerm(text: term.text, weight: term.weight, aliases: term.aliases, ctcTokenIds: ids)
+            }
+            let context = CustomVocabularyContext(terms: tokenized, minSimilarity: 0.8)
+            let spotter = CtcKeywordSpotter(models: models, blankId: models.vocabulary.count)
+            let rescorer = try await VocabularyRescorer.create(
+                spotter: spotter, vocabulary: context,
+                config: VocabularyRescorer.Config(spotterRescueEnabled: false),
+                ctcModelDirectory: directory)
+            vocabulary = Vocabulary(spotter: spotter, rescorer: rescorer, context: context)
+            log.notice("Vocabulary: \(tokenized.count) terms in \(String(format: "%.2f", Date().timeIntervalSince(start))) s, footprint \(MemoryFootprint.megabytes) MB")
+        } catch {
+            log.error("Vocabulary unavailable: \(error.localizedDescription)")
+        }
     }
 }
 

@@ -60,6 +60,7 @@ targets:
     sources:
       - DictascadeKeyboard
       - Shared/AppGroup.swift
+      - Dictascade/Services/VocabularyTerms.swift
     settings:
       base:
         INFOPLIST_FILE: DictascadeKeyboard/Info.plist

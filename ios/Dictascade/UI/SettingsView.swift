@@ -83,22 +83,8 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 4)
 
-                    NavigationLink {
-                        RecordingActionsSettingsView()
-                    } label: {
-                        HStack {
-                            Text("After Recording")
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .foregroundStyle(.primary)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
-                        .contentShape(.rect)
-                    }
-                    .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                    settingsLink("After Recording") { RecordingActionsSettingsView() }
+                    settingsLink("Dictation Keyboard") { KeyboardSetupView() }
                 }
 
                 // iCloud
@@ -620,5 +606,26 @@ private struct BulletLabelStyle: LabelStyle {
 #Preview("Settings") {
     NavigationStack {
         SettingsView()
+    }
+}
+
+extension SettingsView {
+    func settingsLink<Destination: View>(_ title: String, @ViewBuilder destination: () -> Destination) -> some View {
+        NavigationLink {
+            destination()
+        } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .contentShape(.rect)
+        }
+        .glassEffect(.regular, in: .rect(cornerRadius: 16))
     }
 }

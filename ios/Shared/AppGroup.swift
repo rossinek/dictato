@@ -1,6 +1,6 @@
 import Foundation
 
-/// Shared with the keyboard extension: the Parakeet model files and which one.
+/// Shared with the keyboard extension: the model files, which Parakeet, the vocabulary.
 enum AppGroup {
     static let identifier = "group.com.dictascade.app"
 
@@ -12,6 +12,9 @@ enum AppGroup {
 
     /// `ParakeetModel.rawValue` of the model shared with the keyboard.
     static let keyboardModelKey = "keyboardParakeetModel"
+
+    /// Vocabulary text for the keyboard's rescoring (CTC model shared next to Parakeet).
+    static let keyboardVocabularyKey = "keyboardVocabulary"
 
     /// `<group>/FluidAudio/Models/<model folder>`, same layout as the app's.
     static func modelsDirectory(folderName: String) -> URL? {
