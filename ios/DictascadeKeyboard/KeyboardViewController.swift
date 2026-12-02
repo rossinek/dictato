@@ -116,6 +116,7 @@ final class KeyboardModel: ObservableObject {
     private enum ModelState { case notLoaded, loading, loaded, failed }
 
     private init() {
+        CompiledModelCachePruner.pruneIfBinaryChanged()
         capture.onEvent = { [weak self] event in self?.handle(event) }
         updateDiagnostics()
         memoryTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in

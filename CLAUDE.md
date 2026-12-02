@@ -146,7 +146,7 @@ xcodegen generate
 xcodebuild -project Dictascade.xcodeproj -scheme Dictascade -destination 'generic/platform=iOS' build
 ```
 
-**Important:** CoreML recompiles models when the code signature changes (every Xcode rebuild). This makes each launch after a rebuild slow (~40s). Subsequent launches without rebuilding are fast (~1-2s). This only affects development.
+**Important:** CoreML recompiles models when the code signature changes (every Xcode rebuild). This makes each launch after a rebuild slow (~40s). Subsequent launches without rebuilding are fast (~1-2s). This only affects development. Core ML never removes the old compiled copies (`Library/Caches/<bundle id>/com.apple.e5rt.e5bundlecache`, ~300 MB each; the simulator reached 25 GB for the app and 29 GB for the keyboard), so `CompiledModelCachePruner` (`Shared/`, called first in `AppState.init` and `KeyboardModel.init`) deletes that cache when the image's LC_UUID differs from the last launch (new build or App Store/TestFlight update) — that load compiles anyway; the same binary keeps its cache.
 
 ### Architecture
 
@@ -211,6 +211,7 @@ ios/DictascadeKeyboard/           # Keyboard extension
 ├── WebAudioCapture.swift         # getUserMedia capture in a hidden WKWebView
 └── KeyboardTranscriber.swift     # Parakeet + vocabulary from the App Group, memory footprint
 ios/Shared/AppGroup.swift         # App Group identifier, keys, model directories
+ios/Shared/CompiledModelCachePruner.swift # Deletes Core ML's stale compiled models after a new build (app and keyboard)
 ```
 
 #### Dependencies (SPM via project.yml)

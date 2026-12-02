@@ -97,6 +97,8 @@ class AppState: ObservableObject {
 
     private init() {
         log.notice("AppState initialized (prewarm: \(ProcessInfo.processInfo.environment["ActivePrewarm"] ?? "-", privacy: .public), app state \(UIApplication.shared.applicationState.rawValue), protected data \(UIApplication.shared.isProtectedDataAvailable))")
+        // Before any model loads (all go through AppState).
+        CompiledModelCachePruner.pruneIfBinaryChanged()
         loadModes()
         setupModeSync()
         loadHistory()
