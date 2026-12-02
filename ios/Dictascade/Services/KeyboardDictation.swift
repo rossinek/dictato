@@ -13,6 +13,8 @@ private let log = Logger(subsystem: "com.dictascade.app", category: "KeyboardDic
 ///   in the background) and goes straight back to the host app.
 /// - After a dictation the microphone stays open for a while ("ready"), so the
 ///   next one starts from a Darwin notification without leaving the host app.
+/// - Every dictation is a `Recording` written to disk as it is captured, with
+///   its transcript in History, so a keyboard or app crash loses nothing.
 ///
 /// State goes to the keyboard through `KeyboardLink` (status file + notification).
 @MainActor
@@ -43,8 +45,8 @@ final class KeyboardDictation: ObservableObject {
     private var closeWhenIdle: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
 
-    /// A recording nobody controls is dropped: the keyboard writes a heartbeat
-    /// while it shows the recording.
+    /// A recording nobody controls is ended (and kept): the keyboard writes a
+    /// heartbeat while it shows the recording.
     private static let keyboardGrace: TimeInterval = 8
     private static let keyboardGone: TimeInterval = 5
 
@@ -91,7 +93,7 @@ final class KeyboardDictation: ObservableObject {
     private func startFromKeyboard() {
         guard let request = KeyboardLink.readRequest(), request != self.request || phase != .recording else { return }
         guard engine != nil || isMocked && phase != .off else {
-            // Not ready after all (the keyboard falls back to opening the app).
+            // Not ready after all (the keyboard opens the app when nothing starts).
             log.notice("Start from the keyboard without an open microphone")
             return
         }
@@ -296,12 +298,15 @@ final class KeyboardDictation: ObservableObject {
 
     // MARK: - Status
 
+    private var status: KeyboardLink.Status {
+        .init(phase: phase, request: request, heartbeat: Date(),
+              since: phase == .recording ? since : nil,
+              text: phase == .done ? text : nil,
+              error: phase == .failed ? failure : nil)
+    }
+
     private func publish() {
-        KeyboardLink.writeStatus(.init(
-            phase: phase, request: request, heartbeat: Date(),
-            since: phase == .recording ? since : nil,
-            text: phase == .done ? text : nil,
-            error: phase == .failed ? failure : nil))
+        KeyboardLink.writeStatus(status)
         KeyboardLink.post(KeyboardLink.statusNotification)
     }
 
@@ -315,11 +320,7 @@ final class KeyboardDictation: ObservableObject {
     private func beat() {
         guard isActive else { return }
         // Heartbeat only: no notification, the keyboard polls for staleness.
-        KeyboardLink.writeStatus(.init(
-            phase: phase, request: request, heartbeat: Date(),
-            since: phase == .recording ? since : nil,
-            text: phase == .done ? text : nil,
-            error: phase == .failed ? failure : nil))
+        KeyboardLink.writeStatus(status)
         if phase == .recording, let since, Date().timeIntervalSince(since) > Self.keyboardGrace,
            KeyboardLink.keyboardAliveAge > Self.keyboardGone {
             keyboardLeft()

@@ -15,9 +15,10 @@ struct KeyboardSetupView: View {
         Form {
             Section {
                 status("Keyboard added", isOn: keyboardAdded)
-                status("Model ready for the keyboard", isOn: modelShared)
+                // Only the keyboard's own transcription needs the shared model.
+                if recordsInKeyboard { status("Model ready for the keyboard", isOn: modelShared) }
             } footer: {
-                if !modelShared {
+                if recordsInKeyboard, !modelShared {
                     Text("The keyboard uses the model loaded in Dictascade. Record once to load it.")
                 }
             }
@@ -53,7 +54,7 @@ struct KeyboardSetupView: View {
                     Text("In the Keyboard").tag(KeyboardLink.RecordingMode.webView.rawValue)
                 }
                 .pickerStyle(.segmented)
-                if recordingMode == KeyboardLink.RecordingMode.app.rawValue {
+                if !recordsInKeyboard {
                     Picker("Keep Microphone Ready", selection: $micReadySeconds) {
                         Text("Off").tag(0)
                         Text("5 seconds").tag(5)
@@ -68,7 +69,7 @@ struct KeyboardSetupView: View {
             } header: {
                 Text("Recording")
             } footer: {
-                if recordingMode == KeyboardLink.RecordingMode.app.rawValue {
+                if !recordsInKeyboard {
                     Text("Dictascade records and transcribes for the keyboard, and every dictation is saved in History. Starting opens Dictascade for a moment and returns to the app you are typing in. After a dictation the microphone stays open for Keep Microphone Ready (orange dot, nothing is recorded), so the next one starts without leaving the app.")
                 } else {
                     Text("The keyboard records and transcribes by itself, without opening Dictascade. Nothing is saved in History. Needs more memory than older iPhones give a keyboard.")
@@ -79,6 +80,8 @@ struct KeyboardSetupView: View {
         .onAppear(perform: refresh)
         .onChange(of: scenePhase) { _, phase in if phase == .active { refresh() } }
     }
+
+    private var recordsInKeyboard: Bool { recordingMode == KeyboardLink.RecordingMode.webView.rawValue }
 
     private func refresh() {
         // The global keyboard list; readable by apps, not documented.
