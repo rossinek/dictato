@@ -332,6 +332,7 @@ class AppState: ObservableObject {
 
             self.asrManager = manager
             self.loadedParakeetModel = parakeetModel
+            Task { await KeyboardModelSharing.share(parakeetModel) }
 
             // Apply vocabulary boosting if configured
             let vocab = UserDefaults.standard.string(forKey: "vocabulary") ?? ""

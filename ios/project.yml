@@ -32,6 +32,7 @@ targets:
     dependencies:
       - package: FluidAudio
       - target: DictascadeWidgetExtension
+      - target: DictascadeKeyboard
 
   DictascadeWidgetExtension:
     type: app-extension
@@ -50,3 +51,25 @@ targets:
         CODE_SIGN_STYLE: Automatic
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../../Frameworks"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WIDGET_EXTENSION"
+
+  # Prototype: dictation keyboard (records through a hidden web view,
+  # transcribes with Parakeet shared by the app through the App Group).
+  DictascadeKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - DictascadeKeyboard
+      - Shared/AppGroup.swift
+    settings:
+      base:
+        INFOPLIST_FILE: DictascadeKeyboard/Info.plist
+        CODE_SIGN_ENTITLEMENTS: DictascadeKeyboard/DictascadeKeyboard.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: com.dictascade.app.keyboard
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: 9
+        SWIFT_VERSION: "5.9"
+        DEVELOPMENT_TEAM: H7B584W2D6
+        CODE_SIGN_STYLE: Automatic
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../../Frameworks"
+    dependencies:
+      - package: FluidAudio
