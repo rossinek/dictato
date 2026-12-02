@@ -57,6 +57,12 @@ final class KeyboardDictation: ObservableObject {
     private let isMocked = false
     #endif
 
+    /// From the keyboard's URL (or the launch for it) until the app asked to
+    /// go back to the host app.
+    private var isReturning = false
+    private var returnWaiters: [CheckedContinuation<Void, Never>] = []
+    private var openedAt = Date()
+
     private init() {}
 
     /// Called once at launch.
@@ -84,8 +90,10 @@ final class KeyboardDictation: ObservableObject {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         guard let request = items.first(where: { $0.name == "request" })?.value else { return }
         let host = items.first(where: { $0.name == "host" })?.value
+        openedAt = Date()
+        isReturning = true
         log.notice("Opened by the keyboard (host \(host ?? "-", privacy: .public))")
-        begin(request: request)
+        begin(request: request, loadsModel: false)
         returnToHost(host)
     }
 
@@ -97,10 +105,10 @@ final class KeyboardDictation: ObservableObject {
             log.notice("Start from the keyboard without an open microphone")
             return
         }
-        begin(request: request)
+        begin(request: request, loadsModel: true)
     }
 
-    private func begin(request: String) {
+    private func begin(request: String, loadsModel: Bool) {
         closeWhenIdle?.cancel()
         self.request = request
         text = nil
@@ -137,8 +145,10 @@ final class KeyboardDictation: ObservableObject {
         phase = .recording
         publish()
         log.notice("Recording for the keyboard")
-        // Loaded meanwhile; the transcription waits for it.
-        Task { await AppState.shared.ensureASRInitialized() }
+        // Loaded meanwhile; the transcription waits for it. Opened by the
+        // keyboard, only once the app is on its way back (`afterReturn`): the
+        // load would slow the app switch down.
+        if loadsModel { Task { await AppState.shared.ensureASRInitialized() } }
     }
 
     // MARK: - Stop / cancel
@@ -425,28 +435,81 @@ final class KeyboardDictation: ObservableObject {
     /// (private) opens the host by its bundle identifier, which the keyboard
     /// reads from the keyboard arbiter. If that fails the user swipes back.
     private func returnToHost(_ host: String?) {
-        guard host != Bundle.main.bundleIdentifier else { return }
-        Task {
-            if let host, !KeyboardLink.unreturnableHosts.contains(host) {
-                // Asked before the app is active (a cold launch delivers the URL
-                // early), the system held the request for 10 s and refused it.
-                for _ in 0..<150 where UIApplication.shared.applicationState != .active {
-                    try? await Task.sleep(for: .milliseconds(20))
-                }
-                // Synchronous XPC: off the main thread, the heartbeat goes on.
-                var opened = await Task.detached { Self.openApplication(host) }.value
+        guard let host, host != Bundle.main.bundleIdentifier, !KeyboardLink.unreturnableHosts.contains(host) else {
+            didAskToReturn(host: host, opened: false)
+            return
+        }
+        // The system takes the request only once the app is active (the end of
+        // the opening animation): asked earlier it waits for that anyway, and
+        // from the background it is held for 10 s and refused. So: in the same
+        // main-queue turn as the activation, with no polling in between (the
+        // main actor is busy during a cold launch).
+        var asked = false
+        var observer: NSObjectProtocol?
+        let ask: () -> Void = { [weak self] in
+            guard !asked else { return }
+            asked = true
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            // Synchronous XPC (0.2–0.5 s): off the main thread.
+            Task.detached {
+                var opened = Self.openApplication(host)
                 if !opened {
                     try? await Task.sleep(for: .milliseconds(300))
-                    opened = await Task.detached { Self.openApplication(host) }.value
+                    opened = Self.openApplication(host)
                 }
-                log.notice("Back to \(host, privacy: .public): \(opened)")
+                await self?.didAskToReturn(host: host, opened: opened)
             }
+        }
+        if UIApplication.shared.applicationState == .active {
+            ask()
+        } else {
+            observer = NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+            ) { _ in ask() }
+            // Never active (the user left meanwhile): don't wait forever.
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                ask()
+            }
+        }
+    }
+
+    private func didAskToReturn(host: String?, opened: Bool) {
+        if let host {
+            log.notice("Back to \(host, privacy: .public): \(opened), \(Int(Date().timeIntervalSince(self.openedAt) * 1000)) ms after the keyboard's URL")
+        }
+        isReturning = false
+        returnWaiters.forEach { $0.resume() }
+        returnWaiters = []
+        Task {
+            await AppState.shared.ensureASRInitialized()
+        }
+        Task {
             try? await Task.sleep(for: .milliseconds(1200))
             if UIApplication.shared.applicationState == .active, phase == .recording {
                 log.notice("Still in the foreground: showing the swipe-back hint")
                 showsReturnHint = true
             }
         }
+    }
+
+    /// The app was launched by the keyboard (known when the scene connects,
+    /// before the URL is delivered): launch work waits for `afterReturn()`.
+    func launchedByKeyboard() {
+        guard !isReturning else { return }
+        isReturning = true
+        Task {
+            // The URL never came.
+            try? await Task.sleep(for: .seconds(5))
+            if isReturning, engine == nil, phase == .off { didAskToReturn(host: nil, opened: false) }
+        }
+    }
+
+    /// Returns once the app is on its way back to the host app (at once when
+    /// it wasn't opened by the keyboard).
+    func afterReturn() async {
+        guard isReturning else { return }
+        await withCheckedContinuation { returnWaiters.append($0) }
     }
 
     func dismissReturnHint(cancelRecording: Bool) {

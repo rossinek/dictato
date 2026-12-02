@@ -7,6 +7,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         RecordingNotifications.shared.configure()
         return true
     }
+
+    func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        // Launched by the dictation keyboard: the app goes straight back to the
+        // host app, and launch work (model load) waits until then.
+        if options.urlContexts.contains(where: { $0.url.scheme == "dictascade" && $0.url.host == "keyboard" }) {
+            KeyboardDictation.shared.launchedByKeyboard()
+        }
+        return UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+    }
 }
 
 @main
@@ -36,6 +46,7 @@ struct DictascadeApp: App {
                 showSplash = false
             }
             .task {
+                    await KeyboardDictation.shared.afterReturn()
                     await appState.requestPermissions()
                     await RecordingNotifications.shared.requestAuthorization()
                     await appState.ensureASRInitialized()

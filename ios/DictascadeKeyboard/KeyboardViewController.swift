@@ -165,6 +165,7 @@ final class KeyboardModel: ObservableObject {
     /// The keyboard was hidden while the app records: cancelled shortly after,
     /// unless the keyboard is shown again.
     private var pendingCancel: Task<Void, Never>?
+    private var openedAppAt = Date()
     private var appStartTimeout: Task<Void, Never>?
     private var levelFile: KeyboardLink.LevelFile?
     private var levelTimer: Timer?
@@ -212,6 +213,9 @@ final class KeyboardModel: ObservableObject {
         pendingCancel = nil
         if backend == .app, openingApp || resumed {
             // Back from Dictascade, which opened the microphone.
+            if openingApp {
+                log.notice("Back from Dictascade \(Int(Date().timeIntervalSince(self.openedAppAt) * 1000)) ms after opening it")
+            }
             openingApp = false
             if let status = KeyboardLink.readStatus(), status.isFresh, status.request == request,
                status.phase == .recording {
@@ -304,6 +308,7 @@ final class KeyboardModel: ObservableObject {
             }
             waitForApp(seconds: 6) { [weak self] in self?.appDidNotStart() }
             openingApp = true
+            openedAppAt = Date()
             controller.open(url) { [weak self] opened in
                 guard let self, !opened, request == self.request, self.phase == .starting else { return }
                 log.error("Dictascade didn't open")
