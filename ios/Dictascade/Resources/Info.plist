@@ -28,6 +28,9 @@
     </dict>
     <key>NSMicrophoneUsageDescription</key>
     <string>Dictascade needs microphone access to record and transcribe your speech.</string>
+    <!-- Only HTTPS (exempt): App Store Connect skips the export compliance question. -->
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
     <key>NSSupportsLiveActivities</key>
     <true/>
     <key>BGTaskSchedulerPermittedIdentifiers</key>
