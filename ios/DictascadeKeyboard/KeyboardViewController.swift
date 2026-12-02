@@ -522,8 +522,14 @@ private struct VoiceGlow: View {
         let pink = Color(red: 1, green: 0.18, blue: 0.33)
         let neutral: Color = colorScheme == .dark ? .white : .black
         ZStack {
+            // The system clips the keyboard at its top edge, 98 pt above the
+            // button's center, and the glow reaches ~96 pt at scale 1: it
+            // grows sideways with the voice, upward only up to that edge.
+            let base = (d.starting + d.transcribing) * 0.9 + d.idle * 0.6
             glow([red.opacity(0.95), pink.opacity(0.55), red.opacity(0)])
-                .scaleEffect(d.recording * (0.8 + 0.85 * d.level) + (d.starting + d.transcribing) * 0.9 + d.idle * 0.6)
+                .scaleEffect(
+                    x: base + d.recording * (0.8 + 1.0 * d.level),
+                    y: base + d.recording * (0.8 + 0.2 * d.level))
                 .opacity(d.recording * (0.2 + 0.75 * d.level))
             glow([neutral.opacity(0.5), neutral.opacity(0.2), neutral.opacity(0)])
                 .scaleEffect(0.85 + 0.15 * breathe)
