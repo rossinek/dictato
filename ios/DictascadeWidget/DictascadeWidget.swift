@@ -106,7 +106,7 @@ private func islandSubtitle(_ context: ActivityViewContext<RecordingAttributes>)
     switch context.state.phase {
     case nil: return context.state.pausedAt != nil ? "Paused" : context.attributes.modeName
     case .transcribing: return "Transcribing…"
-    case .transcribed: return context.state.transcriptPreview ?? "Transcribed"
+    case .transcribed: return context.state.transcriptPreview ?? "Transcript ready"
     }
 }
 
@@ -189,9 +189,16 @@ private struct LockScreenView: View {
                     }
                 }
                 .font(.subheadline.weight(.semibold))
-                Text(context.state.transcriptPreview ?? "")
-                    .font(.subheadline)
-                    .lineLimit(3)
+                // nil when Show Transcript in Notifications is off.
+                if let preview = context.state.transcriptPreview {
+                    Text(preview)
+                        .font(.subheadline)
+                        .lineLimit(3)
+                } else {
+                    Text("Transcript ready")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 8)
             if context.state.copiesOnTap != false {

@@ -15,7 +15,8 @@ struct RecordingAttributes: ActivityAttributes {
         var pausedAt: Date?
         /// nil while recording (and in activities from older versions).
         var phase: Phase?
-        /// The beginning of the transcript, once transcribed.
+        /// The beginning of the transcript, once transcribed; nil when Show
+        /// Transcript in Notifications is off (the text never leaves the app).
         var transcriptPreview: String?
         /// Recording length, once stopped.
         var duration: TimeInterval?

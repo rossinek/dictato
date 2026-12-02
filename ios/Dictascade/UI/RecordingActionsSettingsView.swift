@@ -9,6 +9,7 @@ struct RecordingActionsSettingsView: View {
     @AppStorage(RecordingNotifications.TranscriptNotification.defaultsKey)
     private var transcriptNotification = RecordingNotifications.TranscriptNotification.afterHeadsetStop
     @AppStorage(RecordingNotifications.hideTranscriptInForegroundKey) private var hideInForeground = true
+    @AppStorage(RecordingNotifications.showTranscriptInNotificationsKey) private var showTranscriptText = true
 
     var body: some View {
         Form {
@@ -33,7 +34,7 @@ struct RecordingActionsSettingsView: View {
             Section {
                 Toggle("Show Transcript on Lock Screen", isOn: $keepTranscript)
             } footer: {
-                Text("After a recording stopped outside Dictascade (Control Center, Siri, Shortcuts), its Live Activity stays on the lock screen with the beginning of the transcript for an hour. Tap it to copy. When off, it goes away once the transcript is ready.")
+                Text("After a recording stopped outside Dictascade (Control Center, Siri, Shortcuts), its Live Activity stays on the lock screen with the beginning of the transcript (unless Show Transcript in Notifications is off) for an hour. Tap it to copy. When off, it goes away once the transcript is ready.")
             }
 
             Section {
@@ -50,6 +51,12 @@ struct RecordingActionsSettingsView: View {
                 }
             } footer: {
                 Text("Posts a \"\(RecordingNotifications.transcriptReadyTitle)\" notification when a transcript is ready: only for recordings stopped with AirPods, or after every transcription. To run a shortcut afterwards, also on a locked iPhone: in Shortcuts, create an automation When a Notification Is Received from Dictascade with this title, and use Get Recording in it for the transcript. Hide While Dictascade Is Open skips the banner when you are in the app.")
+            }
+
+            Section {
+                Toggle("Show Transcript in Notifications", isOn: $showTranscriptText)
+            } footer: {
+                Text("Shows the beginning of the transcript in the \"\(RecordingNotifications.transcriptReadyTitle)\" notification and in the Live Activity on the lock screen. When off, the transcript text never leaves Dictascade: the notification (same title, so automations still run) and the Live Activity only say that the transcript is ready. Get Recording in Shortcuts still returns it.")
             }
         }
         .navigationTitle("After Recording")

@@ -78,8 +78,21 @@ final class RecordingNotifications: NSObject, UNUserNotificationCenterDelegate {
         UserDefaults.standard.object(forKey: hideTranscriptInForegroundKey) as? Bool ?? true
     }
 
+    /// Settings → After Recording → Show Transcript in Notifications: when off,
+    /// the transcript text never leaves the app — the notification body and the
+    /// Live Activity content state (which goes through the system) carry none.
+    static let showTranscriptInNotificationsKey = "showTranscriptInNotifications"
+    /// Notification body and Live Activity text when the transcript is hidden.
+    static let hiddenTranscriptBody = "Tap to open Dictascade."
+
+    nonisolated static var showTranscriptInNotifications: Bool {
+        UserDefaults.standard.object(forKey: showTranscriptInNotificationsKey) as? Bool ?? true
+    }
+
     /// Posted after a transcription (every one, or only after an AirPods stop),
-    /// in the foreground too, so an automation filtered on the title fires.
+    /// in the foreground too, so an automation filtered on the title fires. The
+    /// title stays the same when the transcript is hidden; `userInfo` holds only
+    /// the recording ID.
     func postTranscriptReady(recordingID: UUID, recordingName: String, text: String, stoppedWithHeadset: Bool) async {
         switch TranscriptNotification.selected {
         case .off: return
@@ -89,7 +102,7 @@ final class RecordingNotifications: NSObject, UNUserNotificationCenterDelegate {
         let content = UNMutableNotificationContent()
         content.title = Self.transcriptReadyTitle
         content.subtitle = recordingName
-        content.body = String(text.prefix(300))
+        content.body = Self.showTranscriptInNotifications ? String(text.prefix(300)) : Self.hiddenTranscriptBody
         content.threadIdentifier = "transcripts"
         content.userInfo = ["recordingID": recordingID.uuidString]
         let request = UNNotificationRequest(identifier: "\(Self.transcriptIdentifierPrefix)\(recordingID.uuidString)", content: content, trigger: nil)
