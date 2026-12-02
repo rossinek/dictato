@@ -11,7 +11,6 @@ private let log = Logger(subsystem: "com.dictascade.app", category: "Keyboard")
 /// (the system keyboard when the list is "Polish, Dictascade").
 final class KeyboardViewController: UIInputViewController {
     private let model = KeyboardModel.shared
-    private var hosting: UIHostingController<KeyboardView>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -23,9 +22,13 @@ final class KeyboardViewController: UIInputViewController {
         webView.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
         view.addSubview(webView)
 
-        let hosting = UIHostingController(rootView: KeyboardView(model: model))
-        hosting.view.backgroundColor = .clear
-        hosting.view.translatesAutoresizingMaskIntoConstraints = false
+        // The process-wide SwiftUI hierarchy, moved from the previous controller.
+        let hosting = model.hosting
+        if hosting.parent != nil {
+            hosting.willMove(toParent: nil)
+            hosting.view.removeFromSuperview()
+            hosting.removeFromParent()
+        }
         addChild(hosting)
         view.addSubview(hosting.view)
         NSLayoutConstraint.activate([
@@ -33,11 +36,8 @@ final class KeyboardViewController: UIInputViewController {
             hosting.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             hosting.view.topAnchor.constraint(equalTo: view.topAnchor),
             hosting.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            // Same top edge as the system keyboard (iPhone 17, iOS 26).
-            hosting.view.heightAnchor.constraint(equalToConstant: 209),
         ])
         hosting.didMove(toParent: self)
-        self.hosting = hosting
         view.bringSubviewToFront(webView)
     }
 
@@ -104,6 +104,17 @@ final class KeyboardModel: ObservableObject {
 
     weak var controller: KeyboardViewController?
     let capture = WebAudioCapture()
+    /// One SwiftUI hierarchy per process, moved into every new controller like
+    /// the web view: a new `UIHostingController` per show left ~1 MB behind
+    /// each time on a device (the footprint grew with every dictation).
+    lazy var hosting: UIHostingController<KeyboardView> = {
+        let hosting = UIHostingController(rootView: KeyboardView(model: self))
+        hosting.view.backgroundColor = .clear
+        hosting.view.translatesAutoresizingMaskIntoConstraints = false
+        // Same top edge as the system keyboard (iPhone 17, iOS 26).
+        hosting.view.heightAnchor.constraint(equalToConstant: 209).isActive = true
+        return hosting
+    }()
     private let transcriber = KeyboardTranscriber()
     private var modelState: ModelState = .notLoaded
     private var memoryTimer: Timer?
