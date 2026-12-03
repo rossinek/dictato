@@ -157,10 +157,10 @@ struct StartRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
 /// returned value Siri asks to unlock first, so it has neither. An App Shortcut's
 /// intent can't be hidden, so it is also a Shortcuts action, named apart from
 /// Start Recording.
-struct RecordWithSiriIntent: AudioRecordingIntent, LiveActivityIntent {
+struct RecordByVoiceIntent: AudioRecordingIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Record"
     static var description = IntentDescription(
-        "Starts recording in the background with the selected mode, with sounds as set in Settings. Used by the Siri phrase; Start Recording does the same and can choose the sound."
+        "Starts recording in the background with the selected mode, with sounds as set in Settings. Start Recording does the same and can choose the sound."
     )
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
@@ -347,7 +347,7 @@ struct ModeEntityQuery: EntityQuery {
 struct DictascadeShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
-            intent: RecordWithSiriIntent(),
+            intent: RecordByVoiceIntent(),
             phrases: [
                 "Start recording in \(.applicationName)",
                 "Start recording with \(.applicationName)",
