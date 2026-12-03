@@ -21,21 +21,22 @@ final class RecordingSounds {
     }
 
     /// Played right after capture starts (it is in the first fraction of a second
-    /// of the recording, which doesn't affect transcription).
-    func playStart() {
+    /// of the recording, which doesn't affect transcription). `enabled` is the
+    /// recording's own choice (`Recording.playsSounds`); nil follows Settings.
+    func playStart(enabled: Bool?) {
+        guard enabled ?? isEnabled else { return }
         play(startTone)
     }
 
     /// Played after capture stops, before the session is deactivated. Returns
     /// once the tone has finished.
-    func playStop() async {
-        guard play(stopTone) else { return }
+    func playStop(enabled: Bool?) async {
+        guard enabled ?? isEnabled, play(stopTone) else { return }
         try? await Task.sleep(for: .milliseconds(Int(Self.duration * 1000) + 80))
     }
 
     @discardableResult
     private func play(_ data: Data) -> Bool {
-        guard isEnabled else { return false }
         do {
             let player = try AVAudioPlayer(data: data)
             player.volume = 0.6

@@ -72,8 +72,10 @@ extension AppState {
     // MARK: - Start / pause / resume
 
     /// Starts a new recording, or returns the one in progress (resuming it if paused).
+    /// `playsSounds` decides the start and stop tones for this recording (nil =
+    /// Settings); a recording already in progress keeps its own choice.
     @discardableResult
-    func startRecording(modeID: UUID? = nil, name: String? = nil) async throws -> Recording {
+    func startRecording(modeID: UUID? = nil, name: String? = nil, playsSounds: Bool? = nil) async throws -> Recording {
         if let active = activeRecording {
             if active.status == .paused { try await resumeRecording(id: active.id) }
             return activeRecording ?? active
@@ -87,7 +89,7 @@ extension AppState {
         let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let recording = Recording(
             name: trimmedName.isEmpty ? Recording.defaultName(for: now) : trimmedName,
-            date: now, modeID: mode.id, modeName: mode.name
+            date: now, modeID: mode.id, modeName: mode.name, playsSounds: playsSounds
         )
         // The record is saved before the file exists, so a crash at any point
         // leaves something the next launch can recover.
@@ -125,7 +127,7 @@ extension AppState {
             }
             throw RecordingError.startFailed(error.localizedDescription)
         }
-        RecordingSounds.shared.playStart()
+        RecordingSounds.shared.playStart(enabled: recording.playsSounds)
         audioLevelMeter.reset()
         isRecording = true
         isPaused = false
@@ -170,7 +172,7 @@ extension AppState {
             if startsActivity { endLiveActivity() }
             throw RecordingError.startFailed(error.localizedDescription)
         }
-        RecordingSounds.shared.playStart()
+        RecordingSounds.shared.playStart(enabled: recordings[i].playsSounds)
         audioLevelMeter.reset()
         recordings[i].status = .recording
         activeRecordingID = id
@@ -228,7 +230,7 @@ extension AppState {
         }
         log.notice("Recording finished: \(recording.id), \(String(format: "%.1f", recording.duration)) s")
         if wasCapturing {
-            await RecordingSounds.shared.playStop()
+            await RecordingSounds.shared.playStop(enabled: recording.playsSounds)
             recorder.deactivateSession()
         }
 

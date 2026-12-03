@@ -105,16 +105,63 @@ struct RecordingEntityQuery: EntityStringQuery {
 
 // MARK: - Start / Stop
 
+enum RecordingSoundOption: String, AppEnum {
+    case auto, yes, no
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Sound"
+    static var caseDisplayRepresentations: [RecordingSoundOption: DisplayRepresentation] = [
+        .auto: "Auto",
+        .yes: "Yes",
+        .no: "No",
+    ]
+
+    /// nil = Settings → After Recording → Sound on Start and Stop.
+    var playsSounds: Bool? {
+        switch self {
+        case .auto: return nil
+        case .yes: return true
+        case .no: return false
+        }
+    }
+}
+
 // LiveActivityIntent lets perform() start the Live Activity while the app is in the
 // background; without it ActivityKit refuses, and then iOS refuses the microphone.
-// Also the Siri phrase ("Start recording in Dictascade"): with parameters or a
-// returned value Siri asks to unlock first, so it has neither.
 struct StartRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "Start Recording"
     static var description = IntentDescription(
         "Starts recording in the background with the selected mode. Resumes a paused recording; does nothing if one is already running."
     )
     // Runs on a locked device without opening the app (opening it would ask for Face ID).
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
+
+    @Parameter(
+        title: "Sound",
+        description: "Tones when this recording starts and stops (also when stopped with AirPods). Auto follows Settings → After Recording.",
+        default: .auto
+    )
+    var sound: RecordingSoundOption
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Start recording with sound \(\.$sound)")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        _ = try await AppState.shared.startRecording(playsSounds: sound.playsSounds)
+        return .result()
+    }
+}
+
+/// The Siri phrase ("Start recording in Dictascade"): with parameters or a
+/// returned value Siri asks to unlock first, so it has neither. An App Shortcut's
+/// intent can't be hidden, so it is also a Shortcuts action, named apart from
+/// Start Recording.
+struct RecordWithSiriIntent: AudioRecordingIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "Record"
+    static var description = IntentDescription(
+        "Starts recording in the background with the selected mode, with sounds as set in Settings. Used by the Siri phrase; Start Recording does the same and can choose the sound."
+    )
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @MainActor
@@ -300,7 +347,7 @@ struct ModeEntityQuery: EntityQuery {
 struct DictascadeShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
-            intent: StartRecordingIntent(),
+            intent: RecordWithSiriIntent(),
             phrases: [
                 "Start recording in \(.applicationName)",
                 "Start recording with \(.applicationName)",

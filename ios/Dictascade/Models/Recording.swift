@@ -28,10 +28,13 @@ struct Recording: Identifiable, Codable, Equatable {
     var modeID: UUID?
     var modeName: String?
     var transcriptionID: UUID?
+    /// Start/stop tones for this recording, chosen when it starts (the Start
+    /// Recording action's Sound parameter). nil = Settings → After Recording.
+    var playsSounds: Bool?
 
     var isActive: Bool { status == .recording || status == .paused }
 
-    init(id: UUID = UUID(), name: String, date: Date = .now, modeID: UUID?, modeName: String?) {
+    init(id: UUID = UUID(), name: String, date: Date = .now, modeID: UUID?, modeName: String?, playsSounds: Bool? = nil) {
         self.id = id
         self.name = name
         self.date = date
@@ -40,6 +43,7 @@ struct Recording: Identifiable, Codable, Equatable {
         self.status = .recording
         self.modeID = modeID
         self.modeName = modeName
+        self.playsSounds = playsSounds
     }
 
     static func defaultName(for date: Date) -> String {
