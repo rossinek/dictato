@@ -347,7 +347,20 @@ final class KeyboardModel: ObservableObject {
         backend = .web
         request = nil
         phase = .starting
-        preload()
+        if KeyboardLink.sequentialModels {
+            // Nothing loaded while recording; models loaded earlier (before
+            // the setting was turned on) are released now.
+            if modelState != .notLoaded {
+                modelState = .notLoaded
+                Task { await transcriber.releaseAll() }
+            }
+            guard KeyboardTranscriber.hasSharedModel else {
+                fail(Self.reason(for: KeyboardTranscriber.TranscriberError.noSharedModel))
+                return
+            }
+        } else {
+            preload()
+        }
         if modelState != .failed { capture.start() }
     }
 
@@ -526,9 +539,10 @@ final class KeyboardModel: ObservableObject {
         phase = .transcribing
         let start = Date()
         let session = session
+        let sequential = KeyboardLink.sequentialModels
         Task {
             do {
-                let text = try await transcriber.transcribe(samples)
+                let text = try await transcriber.transcribe(samples, sequential: sequential)
                 guard session == self.session else {
                     log.notice("Transcript dropped: the keyboard was hidden")
                     return

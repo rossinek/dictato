@@ -33,7 +33,23 @@ actor KeyboardTranscriber {
         }
     }
 
+    /// The shared model's files are there (no loading).
+    static var hasSharedModel: Bool {
+        guard let shared = sharedModel,
+              let directory = AppGroup.modelsDirectory(
+                  folderName: AsrModels.defaultCacheDirectory(for: shared.version).lastPathComponent)
+        else { return false }
+        return AsrModels.modelsExist(at: directory, version: shared.version)
+    }
+
+    /// Parakeet and the vocabulary model, kept loaded for the next dictation.
     func load() async throws -> AsrManager {
+        let manager = try await loadParakeet()
+        await loadVocabulary()
+        return manager
+    }
+
+    private func loadParakeet() async throws -> AsrManager {
         if let manager { return manager }
         if let loadTask { return try await loadTask.value }
         let task = Task<AsrManager, Error> {
@@ -54,7 +70,6 @@ actor KeyboardTranscriber {
             let manager = try await task.value
             self.manager = manager
             loadTask = nil
-            await loadVocabulary()
             return manager
         } catch {
             loadTask = nil
@@ -62,12 +77,25 @@ actor KeyboardTranscriber {
         }
     }
 
-    func transcribe(_ samples: [Float]) async throws -> String {
-        let manager = try await load()
-        await loadVocabulary()
+    /// `sequential`: only one model in memory at a time and none afterwards —
+    /// Parakeet for the transcript, then the vocabulary model for rescoring.
+    func transcribe(_ samples: [Float], sequential: Bool) async throws -> String {
+        if sequential { releaseVocabulary() }
+        let manager = try await sequential ? loadParakeet() : load()
         var decoderState = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
-        let result = try await manager.transcribe(samples, decoderState: &decoderState)
+        let result: ASRResult
+        do {
+            result = try await manager.transcribe(samples, decoderState: &decoderState)
+        } catch {
+            if sequential { await releaseParakeet() }
+            throw error
+        }
         var text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if sequential {
+            await releaseParakeet()
+            await loadVocabulary()
+        }
+        defer { if sequential { releaseVocabulary() } }
         if let vocabulary, let tokenTimings = result.tokenTimings, !tokenTimings.isEmpty {
             do {
                 let spot = try await vocabulary.spotter.spotKeywordsWithLogProbs(
@@ -87,6 +115,28 @@ actor KeyboardTranscriber {
             }
         }
         return text
+    }
+
+    /// Frees both models (the next transcription loads what it needs).
+    func releaseAll() async {
+        await releaseParakeet()
+        releaseVocabulary()
+    }
+
+    private func releaseParakeet() async {
+        // A load in flight finishes into `manager` and is released next time.
+        guard let manager else { return }
+        self.manager = nil
+        await manager.cleanup()
+        log.notice("Released Parakeet, footprint \(MemoryFootprint.megabytes) MB")
+    }
+
+    private func releaseVocabulary() {
+        guard vocabulary != nil else { return }
+        vocabulary = nil
+        // Reloaded by the next `loadVocabulary()`.
+        vocabularyText = ""
+        log.notice("Released the vocabulary model, footprint \(MemoryFootprint.megabytes) MB")
     }
 
     /// (Re)builds the rescorer when the shared vocabulary changed; failures

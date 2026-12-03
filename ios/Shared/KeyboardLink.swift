@@ -32,6 +32,15 @@ enum KeyboardLink {
         }
     }
 
+    /// In the Keyboard mode: load Parakeet only for the transcription and the
+    /// CTC vocabulary model only for rescoring, one after the other, releasing
+    /// each right after (lower peak memory, slower transcription). Off by default.
+    static let sequentialModelsKey = "keyboardSequentialModels"
+
+    static var sequentialModels: Bool {
+        AppGroup.defaults?.bool(forKey: sequentialModelsKey) ?? false
+    }
+
     /// Seconds the app keeps the microphone open after a dictation, so the next
     /// one starts without opening the app (0: closes right away).
     static let micReadyKey = "keyboardMicReadySeconds"

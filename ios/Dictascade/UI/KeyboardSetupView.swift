@@ -10,6 +10,8 @@ struct KeyboardSetupView: View {
     private var recordingMode = KeyboardLink.RecordingMode.app.rawValue
     @AppStorage(KeyboardLink.micReadyKey, store: AppGroup.defaults)
     private var micReadySeconds = KeyboardLink.defaultMicReadySeconds
+    @AppStorage(KeyboardLink.sequentialModelsKey, store: AppGroup.defaults)
+    private var sequentialModels = false
 
     var body: some View {
         Form {
@@ -73,6 +75,14 @@ struct KeyboardSetupView: View {
                     Text("Dictascade records and transcribes for the keyboard, and every dictation is saved in History. Starting opens Dictascade for a moment and returns to the app you are typing in. After a dictation the microphone stays open for Keep Microphone Ready (orange dot, nothing is recorded), so the next one starts without leaving the app.")
                 } else {
                     Text("The keyboard records and transcribes by itself, without opening Dictascade. Nothing is saved in History. Needs more memory than older iPhones give a keyboard.")
+                }
+            }
+
+            if recordsInKeyboard {
+                Section {
+                    Toggle("Load Models Only When Needed", isOn: $sequentialModels)
+                } footer: {
+                    Text("Uses less memory: nothing is loaded while recording, then the transcription model and the vocabulary model are loaded one at a time and released right after. Each transcription takes longer. Turn on if iOS closes the keyboard.")
                 }
             }
         }
