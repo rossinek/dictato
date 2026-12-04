@@ -1,6 +1,9 @@
 import ActivityKit
 import AppIntents
 import Foundation
+#if !WIDGET_EXTENSION
+import UIKit
+#endif
 
 // Compiled into both the app and the widget extension. Intents here run in the
 // app process; the widget extension only needs the types to build its controls
@@ -56,6 +59,28 @@ struct RecordControlIntent: AudioRecordingIntent, LiveActivityIntent {
                 await appState.exitWhenIdleInBackground()
             }
         }
+        #endif
+        return .result()
+    }
+}
+
+/// The Live Activity's Stop button. Runs in the app without opening it: stopped in
+/// the background, the activity shows the transcription and then the transcript
+/// on the lock screen (tap to copy), like a stop from the control. Only stops, so
+/// a late tap never starts a new recording. On a locked device iOS asks to unlock
+/// first even with `.alwaysAllowed`.
+struct StopRecordingActivityIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "Stop Recording"
+    static var isDiscoverable = false
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
+
+    init() {}
+
+    func perform() async throws -> some IntentResult {
+        #if !WIDGET_EXTENSION
+        let appState = await AppState.shared
+        let isActive = await UIApplication.shared.applicationState == .active
+        await appState.stopRecording(trigger: isActive ? .inApp : .background)
         #endif
         return .result()
     }

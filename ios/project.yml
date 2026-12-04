@@ -24,7 +24,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Dictascade/Resources/Dictascade.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: com.dictascade.app
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: 17
+        CURRENT_PROJECT_VERSION: 18
         SWIFT_VERSION: "5.9"
         DEVELOPMENT_TEAM: H7B584W2D6
         CODE_SIGN_STYLE: Automatic
@@ -45,7 +45,7 @@ targets:
         INFOPLIST_FILE: DictascadeWidget/Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.dictascade.app.widget
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: 17
+        CURRENT_PROJECT_VERSION: 18
         SWIFT_VERSION: "5.9"
         DEVELOPMENT_TEAM: H7B584W2D6
         CODE_SIGN_STYLE: Automatic
@@ -69,7 +69,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: DictascadeKeyboard/DictascadeKeyboard.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: com.dictascade.app.keyboard
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: 17
+        CURRENT_PROJECT_VERSION: 18
         SWIFT_VERSION: "5.9"
         DEVELOPMENT_TEAM: H7B584W2D6
         CODE_SIGN_STYLE: Automatic

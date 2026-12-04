@@ -249,13 +249,12 @@ private struct RecordingIndicator: View {
     }
 }
 
-/// Opens the app, which stops, transcribes and copies (Copy Transcript), and
-/// ends the Live Activity.
+/// Stops in the app without opening it (`StopRecordingActivityIntent`).
 private struct StopButton: View {
     let size: CGFloat
 
     var body: some View {
-        Link(destination: URL(string: "dictascade://stop")!) {
+        Button(intent: StopRecordingActivityIntent()) {
             ZStack {
                 Circle()
                     .fill(.white.opacity(0.2))
@@ -265,6 +264,7 @@ private struct StopButton: View {
             }
             .frame(width: size, height: size)
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("Stop Recording")
     }
 }

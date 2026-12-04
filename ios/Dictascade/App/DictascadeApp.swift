@@ -59,8 +59,7 @@ struct DictascadeApp: App {
                             .queryItems?.first(where: { $0.name == "mode" })?.value
                         appState.pendingDeepLink = .record(mode: mode)
                     case "stop":
-                        // Also the Live Activity's Stop button: transcribed in the
-                        // app, copied when Copy Transcript is on.
+                        // Transcribed in the app, copied when Copy Transcript is on.
                         Task {
                             await appState.waitUntilActive()
                             await appState.stopRecording(trigger: .inApp)

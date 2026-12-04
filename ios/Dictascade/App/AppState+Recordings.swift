@@ -11,10 +11,10 @@ private let log = Logger(subsystem: "com.dictascade.app", category: "Recordings"
 /// captured; transcription is a separate step (`transcribeRecording`).
 extension AppState {
     enum StopTrigger {
-        /// The record button or the Live Activity's Stop (which opens the app):
+        /// The record button, or the Live Activity's Stop while the app is open:
         /// transcribe right away with the result on screen if the model is loaded.
         case inApp
-        /// Control, Siri, Shortcuts: transcribed automatically; in the background
+        /// Live Activity Stop, control, Siri, Shortcuts: transcribed automatically; in the background
         /// the Live Activity shows the progress and then the transcript.
         case background
         /// The AirPods mute gesture: like `background`; Settings → After Recording →
