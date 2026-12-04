@@ -203,6 +203,17 @@ extension AppState {
 
     // MARK: - Stop
 
+    /// Stop Recording's notification parameters: replace what the start chose
+    /// for the recording in progress. nil / empty leaves it as it is.
+    func overrideNotification(posts: Bool?, title: String?) {
+        guard let id = activeRecordingID, let i = recordings.firstIndex(where: { $0.id == id }) else { return }
+        let title = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard posts != nil || !(title ?? "").isEmpty else { return }
+        if let posts { recordings[i].postsNotification = posts }
+        if let title, !title.isEmpty { recordings[i].notificationTitle = title }
+        saveRecordings()
+    }
+
     /// Stops the recording in progress and closes its file. Returns the finished recording.
     @discardableResult
     func stopRecording(trigger: StopTrigger) async -> Recording? {

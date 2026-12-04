@@ -125,6 +125,26 @@ enum AutoYesNo: String, AppEnum {
     }
 }
 
+/// Stop Recording's Show Notification: nil value = as chosen at the start.
+enum StopNotificationOption: String, AppEnum {
+    case asStarted, yes, no
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "As Started, Yes or No"
+    static var caseDisplayRepresentations: [StopNotificationOption: DisplayRepresentation] = [
+        .asStarted: "As Started",
+        .yes: "Yes",
+        .no: "No",
+    ]
+
+    var value: Bool? {
+        switch self {
+        case .asStarted: return nil
+        case .yes: return true
+        case .no: return false
+        }
+    }
+}
+
 // LiveActivityIntent lets perform() start the Live Activity while the app is in the
 // background; without it ActivityKit refuses, and then iOS refuses the microphone.
 struct StartRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
@@ -206,11 +226,34 @@ struct StopRecordingIntent: AppIntent {
     static var openAppWhenRun = false
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
+    // Override what Start Recording chose, only when this action stops the
+    // recording (AirPods, the Live Activity or the app keep Start's choice).
+    @Parameter(
+        title: "Show Notification",
+        description: "A notification when the transcript is ready. As Started keeps the choice made by Start Recording.",
+        default: .asStarted
+    )
+    var showNotification: StopNotificationOption
+
+    @Parameter(
+        title: "Notification Title",
+        description: "Title of that notification. Empty keeps the title set by Start Recording."
+    )
+    var notificationTitle: String?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Stop recording") {
+            \.$showNotification
+            \.$notificationTitle
+        }
+    }
+
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         let state = AppState.shared
         state.intentsInProgress += 1
         defer { state.intentsInProgress -= 1 }
+        state.overrideNotification(posts: showNotification.value, title: notificationTitle)
         guard let recording = await state.stopRecording(trigger: .background) else {
             throw AppState.RecordingError.notRecording
         }
