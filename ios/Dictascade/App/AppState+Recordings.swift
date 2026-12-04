@@ -17,8 +17,8 @@ extension AppState {
         /// Live Activity Stop, control, Siri, Shortcuts: transcribed automatically; in the background
         /// the Live Activity shows the progress and then the transcript.
         case background
-        /// The AirPods mute gesture: like `background`; Settings → After Recording →
-        /// Transcript Notification can be limited to it.
+        /// The AirPods mute gesture or Volume Down twice: like `background`; Settings →
+        /// After Recording → Transcript Notification can be limited to it.
         case headset
     }
 
@@ -142,9 +142,13 @@ extension AppState {
         return recording
     }
 
-    /// The AirPods mute gesture stops the recording (see HeadsetStopControl).
+    /// The AirPods mute gesture (HeadsetStopControl) and Volume Down pressed twice
+    /// (VolumeButtonStopControl) stop the recording.
     private func activateHeadsetStop() {
         HeadsetStopControl.shared.activate {
+            Task { await AppState.shared.stopRecording(trigger: .headset) }
+        }
+        VolumeButtonStopControl.shared.activate {
             Task { await AppState.shared.stopRecording(trigger: .headset) }
         }
     }

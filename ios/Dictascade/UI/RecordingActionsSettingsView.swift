@@ -6,6 +6,7 @@ struct RecordingActionsSettingsView: View {
     @AppStorage(AppState.copyTranscriptKey) private var copyTranscript = true
     @AppStorage(AppState.keepTranscriptKey) private var keepTranscript = true
     @AppStorage(HeadsetStopControl.enabledKey) private var stopWithAirPods = true
+    @AppStorage(VolumeButtonStopControl.enabledKey) private var stopWithVolumeDown = true
     @AppStorage(RecordingNotifications.TranscriptNotification.defaultsKey)
     private var transcriptNotification = RecordingNotifications.TranscriptNotification.afterHeadsetStop
     @AppStorage(RecordingNotifications.hideTranscriptInForegroundKey) private var hideInForeground = true
@@ -23,6 +24,12 @@ struct RecordingActionsSettingsView: View {
                 Toggle("Stop with AirPods", isOn: $stopWithAirPods)
             } footer: {
                 Text("Press the stem of AirPods (or Beats with the mute gesture) to stop a recording, also when Dictascade isn't open. Records with voice processing (noise and echo suppression), which iOS requires for the gesture; turn off to record the raw microphone. Applies from the next recording.")
+            }
+
+            Section {
+                Toggle("Stop with Volume Down Twice", isOn: $stopWithVolumeDown)
+            } footer: {
+                Text("Press the volume down button twice quickly to stop a recording, also on a locked phone. The volume goes back to where it was. Applies from the next recording.")
             }
 
             Section {

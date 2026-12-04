@@ -62,7 +62,12 @@ class AppState: ObservableObject {
     let audioLevelMeter = AudioLevelMeter()
     @Published var recordings: [Recording] = []
     @Published var activeRecordingID: UUID? {
-        didSet { if activeRecordingID == nil { HeadsetStopControl.shared.deactivate() } }
+        didSet {
+            if activeRecordingID == nil {
+                HeadsetStopControl.shared.deactivate()
+                VolumeButtonStopControl.shared.deactivate()
+            }
+        }
     }
     /// Recording whose details sheet is shown (after an in-app stop without transcription, or from history).
     @Published var presentedRecordingID: UUID?
