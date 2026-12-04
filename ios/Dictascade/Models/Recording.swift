@@ -31,10 +31,16 @@ struct Recording: Identifiable, Codable, Equatable {
     /// Start/stop tones for this recording, chosen when it starts (the Start
     /// Recording action's Sound parameter). nil = Settings → After Recording.
     var playsSounds: Bool?
+    /// "Transcript ready" notification for this recording (Start Recording's Show
+    /// Notification parameter). nil = Settings → After Recording → Transcript Notification.
+    var postsNotification: Bool?
+    /// That notification's title (Start Recording's Notification Title); nil = default.
+    var notificationTitle: String?
 
     var isActive: Bool { status == .recording || status == .paused }
 
-    init(id: UUID = UUID(), name: String, date: Date = .now, modeID: UUID?, modeName: String?, playsSounds: Bool? = nil) {
+    init(id: UUID = UUID(), name: String, date: Date = .now, modeID: UUID?, modeName: String?, playsSounds: Bool? = nil,
+         postsNotification: Bool? = nil, notificationTitle: String? = nil) {
         self.id = id
         self.name = name
         self.date = date
@@ -44,6 +50,8 @@ struct Recording: Identifiable, Codable, Equatable {
         self.modeID = modeID
         self.modeName = modeName
         self.playsSounds = playsSounds
+        self.postsNotification = postsNotification
+        self.notificationTitle = notificationTitle
     }
 
     static func defaultName(for date: Date) -> String {

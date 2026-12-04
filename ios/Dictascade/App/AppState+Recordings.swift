@@ -72,10 +72,14 @@ extension AppState {
     // MARK: - Start / pause / resume
 
     /// Starts a new recording, or returns the one in progress (resuming it if paused).
-    /// `playsSounds` decides the start and stop tones for this recording (nil =
-    /// Settings); a recording already in progress keeps its own choice.
+    /// `playsSounds`, `postsNotification` and `notificationTitle` are this
+    /// recording's choices (nil = Settings / the default title); a recording
+    /// already in progress keeps its own.
     @discardableResult
-    func startRecording(modeID: UUID? = nil, name: String? = nil, playsSounds: Bool? = nil) async throws -> Recording {
+    func startRecording(
+        modeID: UUID? = nil, name: String? = nil, playsSounds: Bool? = nil,
+        postsNotification: Bool? = nil, notificationTitle: String? = nil
+    ) async throws -> Recording {
         if let active = activeRecording {
             if active.status == .paused { try await resumeRecording(id: active.id) }
             return activeRecording ?? active
@@ -89,7 +93,9 @@ extension AppState {
         let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let recording = Recording(
             name: trimmedName.isEmpty ? Recording.defaultName(for: now) : trimmedName,
-            date: now, modeID: mode.id, modeName: mode.name, playsSounds: playsSounds
+            date: now, modeID: mode.id, modeName: mode.name, playsSounds: playsSounds,
+            postsNotification: postsNotification,
+            notificationTitle: notificationTitle.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         )
         // The record is saved before the file exists, so a crash at any point
         // leaves something the next launch can recover.
@@ -299,9 +305,11 @@ extension AppState {
             do {
                 let transcription = try await transcribeRecording(id: recordingID, showsProgress: true)
                 if Self.copyTranscriptEnabled { copyToPasteboard(transcription) }
-                await RecordingNotifications.shared.postTranscriptReady(
-                    recordingID: recordingID, recordingName: recording(id: recordingID)?.name ?? "",
-                    text: transcription.postProcessedText ?? transcription.text, stoppedWithHeadset: false)
+                if let recording = recording(id: recordingID) {
+                    await RecordingNotifications.shared.postTranscriptReady(
+                        for: recording, text: transcription.postProcessedText ?? transcription.text,
+                        stoppedWithHeadset: false)
+                }
                 // Stopped from the recording sheet: it shows the transcript itself.
                 if presentedRecordingID == nil {
                     lastTranscriptionResult = transcription

@@ -105,18 +105,18 @@ struct RecordingEntityQuery: EntityStringQuery {
 
 // MARK: - Start / Stop
 
-enum RecordingSoundOption: String, AppEnum {
+enum AutoYesNo: String, AppEnum {
     case auto, yes, no
 
-    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Sound"
-    static var caseDisplayRepresentations: [RecordingSoundOption: DisplayRepresentation] = [
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "Auto, Yes or No"
+    static var caseDisplayRepresentations: [AutoYesNo: DisplayRepresentation] = [
         .auto: "Auto",
         .yes: "Yes",
         .no: "No",
     ]
 
-    /// nil = Settings → After Recording → Sound on Start and Stop.
-    var playsSounds: Bool? {
+    /// nil = as set in Settings.
+    var value: Bool? {
         switch self {
         case .auto: return nil
         case .yes: return true
@@ -140,15 +140,38 @@ struct StartRecordingIntent: AudioRecordingIntent, LiveActivityIntent {
         description: "Tones when this recording starts and stops (also when stopped with AirPods). Auto follows Settings → After Recording.",
         default: .auto
     )
-    var sound: RecordingSoundOption
+    var sound: AutoYesNo
 
+    @Parameter(
+        title: "Show Notification",
+        description: "A notification when the transcript is ready. Auto follows Settings → After Recording → Transcript Notification.",
+        default: .auto
+    )
+    var showNotification: AutoYesNo
+
+    @Parameter(
+        title: "Notification Title",
+        description: "Title of that notification; an automation When a Notification Is Received can filter on it. Empty: Transcript ready.",
+        default: "Transcript ready"
+    )
+    var notificationTitle: String?
+
+    // Parameters listed in the block (not in the sentence) are under Show More;
+    // ones left out of both are not shown at all.
     static var parameterSummary: some ParameterSummary {
-        Summary("Start recording with sound \(\.$sound)")
+        Summary("Start recording with sound \(\.$sound)") {
+            \.$showNotification
+            \.$notificationTitle
+        }
     }
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        _ = try await AppState.shared.startRecording(playsSounds: sound.playsSounds)
+        _ = try await AppState.shared.startRecording(
+            playsSounds: sound.value,
+            postsNotification: showNotification.value,
+            notificationTitle: notificationTitle
+        )
         return .result()
     }
 }

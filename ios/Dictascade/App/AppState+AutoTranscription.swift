@@ -54,7 +54,7 @@ extension AppState {
             await self.showTranscriptInLiveActivity(recordingID: id, transcription: transcription)
             if let transcription {
                 await RecordingNotifications.shared.postTranscriptReady(
-                    recordingID: id, recordingName: self.recording(id: id)?.name ?? recording.name,
+                    for: self.recording(id: id) ?? recording,
                     text: transcription.postProcessedText ?? transcription.text,
                     stoppedWithHeadset: stoppedWithHeadset)
             }

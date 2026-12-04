@@ -91,17 +91,23 @@ final class RecordingNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     /// Posted after a transcription (every one, or only after an AirPods stop),
     /// in the foreground too, so an automation filtered on the title fires. The
-    /// title stays the same when the transcript is hidden; `userInfo` holds only
-    /// the recording ID.
-    func postTranscriptReady(recordingID: UUID, recordingName: String, text: String, stoppedWithHeadset: Bool) async {
-        switch TranscriptNotification.selected {
-        case .off: return
-        case .afterHeadsetStop: guard stoppedWithHeadset else { return }
-        case .always: break
+    /// recording's own choice and title (Start Recording's parameters) win over
+    /// Settings. The title stays the same when the transcript is hidden;
+    /// `userInfo` holds only the recording ID.
+    func postTranscriptReady(for recording: Recording, text: String, stoppedWithHeadset: Bool) async {
+        if let posts = recording.postsNotification {
+            guard posts else { return }
+        } else {
+            switch TranscriptNotification.selected {
+            case .off: return
+            case .afterHeadsetStop: guard stoppedWithHeadset else { return }
+            case .always: break
+            }
         }
+        let recordingID = recording.id
         let content = UNMutableNotificationContent()
-        content.title = Self.transcriptReadyTitle
-        content.subtitle = recordingName
+        content.title = recording.notificationTitle ?? Self.transcriptReadyTitle
+        content.subtitle = recording.name
         content.body = Self.showTranscriptInNotifications ? String(text.prefix(300)) : Self.hiddenTranscriptBody
         content.threadIdentifier = "transcripts"
         content.userInfo = ["recordingID": recordingID.uuidString]
