@@ -189,7 +189,7 @@ private struct LockScreenView: View {
                     }
                 }
                 .font(.subheadline.weight(.semibold))
-                // nil when Show Transcript in Notifications is off.
+                // nil when Notification Body is Private.
                 if let preview = context.state.transcriptPreview {
                     Text(preview)
                         .font(.subheadline)

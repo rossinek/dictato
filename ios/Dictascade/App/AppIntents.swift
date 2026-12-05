@@ -89,7 +89,7 @@ struct RecordingEntityQuery: EntityStringQuery {
     func entities(matching string: String) async throws -> [RecordingEntity] {
         let state = AppState.shared
         let query = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let id = UUID(uuidString: query), let recording = state.recording(id: id) {
+        if let recording = recordingWithID(in: query) {
             return [RecordingEntity(recording)]
         }
         return state.recordings
@@ -292,11 +292,23 @@ struct GetRecordingIntent: AppIntent {
     static var openAppWhenRun = false
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
-    @Parameter(title: "ID or Name", description: "Leave empty for the latest recording.")
+    @Parameter(
+        title: "ID or Name",
+        description: "Leave empty for the latest recording. A \"Transcript ready\" notification (or text containing a recording ID) gets the recording that posted it."
+    )
     var query: String?
 
+    @Parameter(
+        title: "Hide Notification",
+        description: "Removes this recording's \"Transcript ready\" notification from Notification Center.",
+        default: true
+    )
+    var hideNotification: Bool
+
     static var parameterSummary: some ParameterSummary {
-        Summary("Get recording \(\.$query)")
+        Summary("Get recording \(\.$query)") {
+            \.$hideNotification
+        }
     }
 
     @MainActor
@@ -306,14 +318,24 @@ struct GetRecordingIntent: AppIntent {
         let match: Recording?
         if trimmed.isEmpty {
             match = state.recordings.max(by: { $0.date < $1.date })
-        } else if let id = UUID(uuidString: trimmed) {
-            match = state.recording(id: id)
+        } else if let byID = recordingWithID(in: trimmed) {
+            match = byID
+        } else if UUID(uuidString: trimmed) != nil {
+            match = nil
         } else {
             let byName = state.recordings.filter { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }
-            match = byName.first ?? state.recordings.first { $0.name.localizedCaseInsensitiveContains(trimmed) }
+            if let byName = byName.first ?? state.recordings.first(where: { $0.name.localizedCaseInsensitiveContains(trimmed) }) {
+                match = byName
+            } else {
+                match = await RecordingNotifications.shared.recordingID(forNotificationText: trimmed)
+                    .flatMap { state.recording(id: $0) }
+            }
         }
         guard let match else { throw AppState.RecordingError.notFound }
         guard !match.isActive else { throw AppState.RecordingError.inProgress }
+        if hideNotification {
+            RecordingNotifications.shared.removeTranscriptNotification(for: match.id)
+        }
         state.intentsInProgress += 1
         defer { state.intentsInProgress -= 1 }
         // A recording stopped a moment ago (AirPods, Live Activity) is usually
@@ -328,6 +350,19 @@ struct GetRecordingIntent: AppIntent {
         }
         return .result(value: RecordingEntity(state.recording(id: match.id) ?? match))
     }
+}
+
+/// The recording whose ID appears anywhere in `text` (e.g. a notification's
+/// Subtitle with Settings → Recording ID in Notifications).
+@MainActor
+private func recordingWithID(in text: String) -> Recording? {
+    let pattern = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/
+    for found in text.matches(of: pattern) {
+        if let id = UUID(uuidString: String(found.output)), let recording = AppState.shared.recording(id: id) {
+            return recording
+        }
+    }
+    return nil
 }
 
 /// Loads the model if needed (the process may have been launched by the intent).

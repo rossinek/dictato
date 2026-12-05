@@ -10,7 +10,7 @@ struct RecordingActionsSettingsView: View {
     @AppStorage(RecordingNotifications.TranscriptNotification.defaultsKey)
     private var transcriptNotification = RecordingNotifications.TranscriptNotification.afterHeadsetStop
     @AppStorage(RecordingNotifications.hideTranscriptInForegroundKey) private var hideInForeground = true
-    @AppStorage(RecordingNotifications.showTranscriptInNotificationsKey) private var showTranscriptText = true
+    @State private var notificationBody = RecordingNotifications.NotificationBody.selected
 
     var body: some View {
         Form {
@@ -41,7 +41,7 @@ struct RecordingActionsSettingsView: View {
             Section {
                 Toggle("Show Transcript on Lock Screen", isOn: $keepTranscript)
             } footer: {
-                Text("After a recording stopped outside Dictascade (Control Center, Siri, Shortcuts), its Live Activity stays on the lock screen with the beginning of the transcript (unless Show Transcript in Notifications is off) for an hour. Tap it to copy. When off, it goes away once the transcript is ready.")
+                Text("After a recording stopped outside Dictascade (Control Center, Siri, Shortcuts), its Live Activity stays on the lock screen with the beginning of the transcript (unless Notification Body is Private) for an hour. Tap it to copy. When off, it goes away once the transcript is ready.")
             }
 
             Section {
@@ -61,9 +61,16 @@ struct RecordingActionsSettingsView: View {
             }
 
             Section {
-                Toggle("Show Transcript in Notifications", isOn: $showTranscriptText)
+                Picker("Notification Body", selection: $notificationBody) {
+                    ForEach(RecordingNotifications.NotificationBody.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .onChange(of: notificationBody) { _, value in
+                    UserDefaults.standard.set(value.rawValue, forKey: RecordingNotifications.NotificationBody.defaultsKey)
+                }
             } footer: {
-                Text("Shows the beginning of the transcript in the \"\(RecordingNotifications.transcriptReadyTitle)\" notification and in the Live Activity on the lock screen. When off, the transcript text never leaves Dictascade: the notification (same title, so automations still run) and the Live Activity only say that the transcript is ready. Get Recording in Shortcuts still returns it.")
+                Text("What the \"\(RecordingNotifications.transcriptReadyTitle)\" notification says under the recording's name. Recording ID: in an automation When a Notification Is Received, pass the Notification to Get Recording to get exactly the recording that posted it. Transcript: the beginning of the transcript. Private: the transcript never leaves Dictascade, neither in the notification nor in the Live Activity on the lock screen; the title stays the same, so automations still run, and Get Recording still returns it.")
             }
         }
         .navigationTitle("After Recording")

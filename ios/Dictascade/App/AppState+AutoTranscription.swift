@@ -123,8 +123,8 @@ extension AppState {
         await activity.update(.init(state: state, staleDate: nil))
     }
 
-    /// Shows the beginning of the transcript (or only "Transcript ready" when Show
-    /// Transcript in Notifications is off) and ends the activity, so it stays
+    /// Shows the beginning of the transcript (or only "Transcript ready" when
+    /// Notification Body is Private) and ends the activity, so it stays
     /// on the lock screen only (an hour, or until tapped) — or ends it right away
     /// when Show Transcript on Lock Screen is off or there is no transcript.
     func showTranscriptInLiveActivity(recordingID: UUID, transcription: Transcription?) async {
@@ -135,8 +135,8 @@ extension AppState {
             }
             var state = activity.content.state
             state.phase = .transcribed
-            // Not even sent to ActivityKit when Show Transcript in Notifications is off.
-            state.transcriptPreview = RecordingNotifications.showTranscriptInNotifications
+            // Not even sent to ActivityKit when Notification Body is Private.
+            state.transcriptPreview = RecordingNotifications.transcriptLeavesApp
                 ? String((transcription.postProcessedText ?? transcription.text).prefix(240)) : nil
             state.copiesOnTap = Self.copyTranscriptEnabled
             // Not longer than Delete History After keeps the transcript.
