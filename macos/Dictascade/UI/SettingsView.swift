@@ -168,6 +168,10 @@ struct SettingsView: View {
                 }
             }
 
+            Section("History") {
+                HistoryRetentionPicker(appState: appState)
+            }
+
             // API Keys
             Section("API Keys") {
                 SecureField("OpenAI", text: $openAIKey)
@@ -701,6 +705,53 @@ private struct OverlayStylePreview: View {
                     .frame(width: 2, height: max(2, height * Self.bars[index % Self.bars.count]))
             }
         }
+    }
+}
+
+// MARK: - History Retention
+
+/// Settings → History → Delete History After. A choice that would delete entries
+/// right away asks first.
+private struct HistoryRetentionPicker: View {
+    @ObservedObject var appState: AppState
+    @AppStorage(HistoryRetention.defaultsKey) private var retention: HistoryRetention = .never
+    @State private var pending: HistoryRetention?
+    @State private var pendingCount = 0
+
+    var body: some View {
+        Picker(selection: Binding(get: { retention }, set: choose)) {
+            ForEach(HistoryRetention.allCases) { option in
+                Text(option.title).tag(option)
+            }
+        } label: {
+            Text("Delete history after")
+            Text("Transcriptions older than this are deleted automatically, with their audio.")
+        }
+        .confirmationDialog(
+            "Delete \(pendingCount) \(pendingCount == 1 ? "entry" : "entries") now?",
+            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+            presenting: pending
+        ) { option in
+            Button("Delete", role: .destructive) { apply(option) }
+            Button("Cancel", role: .cancel) {}
+        } message: { option in
+            Text("They are older than \(option.title). This can't be undone.")
+        }
+    }
+
+    private func choose(_ option: HistoryRetention) {
+        let count = appState.historyEntriesExpiring(with: option)
+        if count > 0 {
+            pendingCount = count
+            pending = option
+        } else {
+            apply(option)
+        }
+    }
+
+    private func apply(_ option: HistoryRetention) {
+        retention = option
+        appState.applyHistoryRetention()
     }
 }
 

@@ -122,3 +122,14 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "5.9"
+
+  HistoryRetentionTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - HistoryRetentionTests
+      - Dictascade/Models/HistoryRetention.swift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.9"

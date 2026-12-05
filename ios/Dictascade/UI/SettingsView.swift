@@ -87,6 +87,8 @@ struct SettingsView: View {
                     settingsLink("Dictation Keyboard") { KeyboardSetupView() }
                 }
 
+                HistoryRetentionSection(appState: appState)
+
                 // iCloud
                 VStack(alignment: .leading, spacing: 12) {
                     Text("iCloud")
@@ -598,6 +600,73 @@ private struct BulletLabelStyle: LabelStyle {
                 .foregroundStyle(.secondary)
             configuration.title
         }
+    }
+}
+
+// MARK: - History Retention
+
+/// Settings → History → Delete History After. A choice that would delete entries
+/// right away asks first.
+private struct HistoryRetentionSection: View {
+    @ObservedObject var appState: AppState
+    @AppStorage(HistoryRetention.defaultsKey) private var retention: HistoryRetention = .never
+    @State private var pending: HistoryRetention?
+    @State private var pendingCount = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("History")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+
+            HStack {
+                Text("Delete History After")
+                Spacer()
+                Picker("Delete History After", selection: Binding(get: { retention }, set: choose)) {
+                    ForEach(HistoryRetention.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 4)
+            .padding(.vertical, 6)
+            .glassEffect(.regular, in: .rect(cornerRadius: 16))
+
+            Text("Transcriptions older than this are deleted automatically, with their audio. Includes recordings that were not transcribed.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+        }
+        .confirmationDialog(
+            "Delete \(pendingCount) \(pendingCount == 1 ? "entry" : "entries") now?",
+            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+            titleVisibility: .visible,
+            presenting: pending
+        ) { option in
+            Button("Delete", role: .destructive) { apply(option) }
+            Button("Cancel", role: .cancel) {}
+        } message: { option in
+            Text("They are older than \(option.title). This can't be undone.")
+        }
+    }
+
+    private func choose(_ option: HistoryRetention) {
+        let count = appState.historyEntriesExpiring(with: option)
+        if count > 0 {
+            pendingCount = count
+            pending = option
+        } else {
+            apply(option)
+        }
+    }
+
+    private func apply(_ option: HistoryRetention) {
+        retention = option
+        appState.applyHistoryRetention()
     }
 }
 

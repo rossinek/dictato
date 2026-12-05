@@ -47,6 +47,8 @@ class AppState: ObservableObject {
         setupModeSync()
         loadHistory()
         cleanupOldRecordings()
+        applyHistoryRetention()
+        observeWakeForHistoryRetention()
         if modes.contains(where: { $0.transcriptionEngine == .whisperKit }) {
             modelManager.warmUpWhisperAtLaunch()
         }
@@ -804,6 +806,8 @@ class AppState: ObservableObject {
                     }
                 }
 
+                // Deleted meanwhile (by hand or by Delete History After), or moved.
+                guard let index = transcriptionHistory.firstIndex(where: { $0.id == transcriptionID }) else { return }
                 transcriptionHistory[index].text = text
                 transcriptionHistory[index].postProcessedText = processedText
                 transcriptionHistory[index].modeName = mode.name
@@ -825,7 +829,14 @@ class AppState: ObservableObject {
         return dir.appendingPathComponent("history.json")
     }
 
+    /// Writes the history and re-applies Settings → Delete History After (which
+    /// also re-arms the timer for the next entry to expire).
     private func saveHistory() {
+        writeHistory()
+        applyHistoryRetention()
+    }
+
+    private func writeHistory() {
         do {
             let data = try JSONEncoder().encode(transcriptionHistory)
             try data.write(to: historyFileURL)
@@ -842,6 +853,60 @@ class AppState: ObservableObject {
             log.info("History loaded (\(self.transcriptionHistory.count) items)")
         } catch {
             log.debug("No history file found")
+        }
+    }
+
+    // MARK: - History Retention
+
+    private var historyRetentionTask: Task<Void, Never>?
+    private var wakeObserver: NSObjectProtocol?
+
+    /// Deletes the entries older than Settings → Delete History After, with their
+    /// audio, and wakes up when the next one expires. Called at launch, after every
+    /// history change, when the setting changes and after the Mac wakes up.
+    func applyHistoryRetention() {
+        let plan = HistoryRetention.current.plan(
+            transcriptionHistory
+                .filter { $0.id != reTranscribingID }
+                .map { HistoryRetention.Item(id: $0.id, since: $0.date) },
+            now: .now
+        )
+        if !plan.expired.isEmpty {
+            let expired = Set(plan.expired)
+            for transcription in transcriptionHistory where expired.contains(transcription.id) {
+                if let fileName = transcription.audioFileName {
+                    try? FileManager.default.removeItem(at: recordingsDirectoryURL.appendingPathComponent(fileName))
+                }
+            }
+            transcriptionHistory.removeAll { expired.contains($0.id) }
+            writeHistory()
+            log.notice("History retention (\(HistoryRetention.current.rawValue, privacy: .public)): deleted \(expired.count) entries")
+        }
+
+        historyRetentionTask?.cancel()
+        historyRetentionTask = nil
+        guard let next = plan.nextExpiry else { return }
+        historyRetentionTask = Task { [weak self] in
+            // ContinuousClock keeps counting while the Mac sleeps.
+            try? await Task.sleep(for: .seconds(max(next.timeIntervalSinceNow, 0) + 0.5), tolerance: .seconds(1))
+            guard !Task.isCancelled else { return }
+            self?.applyHistoryRetention()
+        }
+    }
+
+    /// Number of entries a change to `retention` would delete right away.
+    func historyEntriesExpiring(with retention: HistoryRetention) -> Int {
+        retention.plan(
+            transcriptionHistory.map { HistoryRetention.Item(id: $0.id, since: $0.date) },
+            now: .now
+        ).expired.count
+    }
+
+    private func observeWakeForHistoryRetention() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in AppState.shared.applyHistoryRetention() }
         }
     }
 

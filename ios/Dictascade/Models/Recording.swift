@@ -23,7 +23,15 @@ struct Recording: Identifiable, Codable, Equatable {
     /// Seconds of audio in the file.
     var duration: TimeInterval
     let fileName: String
-    var status: Status
+    var status: Status {
+        didSet {
+            if !isActive, oldValue == .recording || oldValue == .paused { stoppedAt = .now }
+        }
+    }
+    /// When the recording last stopped (finished, interrupted, or repaired after a
+    /// crash); Delete History After counts from here while it has no transcription.
+    /// nil in recordings made before this was added: `date + duration` is used.
+    var stoppedAt: Date?
     /// Mode used for transcription; can be changed until the recording is transcribed.
     var modeID: UUID?
     var modeName: String?
@@ -38,6 +46,9 @@ struct Recording: Identifiable, Codable, Equatable {
     var notificationTitle: String?
 
     var isActive: Bool { status == .recording || status == .paused }
+
+    /// Start of the Delete History After clock for an untranscribed recording.
+    var retentionStart: Date { stoppedAt ?? date.addingTimeInterval(duration) }
 
     init(id: UUID = UUID(), name: String, date: Date = .now, modeID: UUID?, modeName: String?, playsSounds: Bool? = nil,
          postsNotification: Bool? = nil, notificationTitle: String? = nil) {

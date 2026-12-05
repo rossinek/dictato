@@ -426,7 +426,7 @@ extension AppState {
         } else {
             transcription = Transcription(
                 text: text, postProcessedText: processedText, modeName: mode.name,
-                audioFileName: recording.fileName, recordingID: id, date: recording.date
+                audioFileName: recording.fileName, recordingID: id, date: recording.date, addedAt: .now
             )
             let insertAt = transcriptionHistory.firstIndex { $0.date < recording.date } ?? transcriptionHistory.count
             transcriptionHistory.insert(transcription, at: insertAt)
@@ -447,7 +447,7 @@ extension AppState {
         let recording = recordings[r]
         let transcription = Transcription(
             text: text, postProcessedText: nil, modeName: modeName,
-            audioFileName: recording.fileName, recordingID: id, date: recording.date
+            audioFileName: recording.fileName, recordingID: id, date: recording.date, addedAt: .now
         )
         let insertAt = transcriptionHistory.firstIndex { $0.date < recording.date } ?? transcriptionHistory.count
         transcriptionHistory.insert(transcription, at: insertAt)
@@ -496,7 +496,13 @@ extension AppState {
         return dir.appendingPathComponent("recordings.json")
     }
 
+    /// Writes the recordings and re-applies Delete History After (see AppState+HistoryRetention.swift).
     func saveRecordings() {
+        writeRecordings()
+        applyHistoryRetention()
+    }
+
+    func writeRecordings() {
         do {
             let data = try JSONEncoder().encode(recordings)
             try data.write(to: recordingsFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

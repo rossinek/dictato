@@ -139,7 +139,9 @@ extension AppState {
             state.transcriptPreview = RecordingNotifications.showTranscriptInNotifications
                 ? String((transcription.postProcessedText ?? transcription.text).prefix(240)) : nil
             state.copiesOnTap = Self.copyTranscriptEnabled
-            await activity.end(.init(state: state, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(3600)))
+            // Not longer than Delete History After keeps the transcript.
+            let keep = min(3600, HistoryRetention.current.interval ?? 3600)
+            await activity.end(.init(state: state, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(keep)))
         }
     }
 
@@ -147,7 +149,10 @@ extension AppState {
     /// copies it, or shows the recording when Copy Transcript is off.
     func openTranscriptFromLiveActivity(recordingID: UUID) async {
         await waitUntilActive()
-        if Self.copyTranscriptEnabled,
+        if recording(id: recordingID) == nil {
+            // Deleted meanwhile (Delete History After, or by hand).
+            selectedTab = 1
+        } else if Self.copyTranscriptEnabled,
            let recording = recording(id: recordingID), let transcription = transcription(for: recording) {
             copyToPasteboard(transcription)
         } else {

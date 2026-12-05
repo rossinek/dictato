@@ -96,6 +96,8 @@ class AppState: ObservableObject {
     /// See AppState+AutoTranscription.swift.
     var autoTranscriptions: [UUID: Task<Transcription?, Never>] = [:]
     var asrInitialization: Task<Void, Never>?
+    /// See AppState+HistoryRetention.swift.
+    var historyRetentionTask: Task<Void, Never>?
     @Published var selectedTab = 0
 
     private let modeSync = ModeSync.shared
@@ -110,6 +112,8 @@ class AppState: ObservableObject {
         loadRecordings()
         recoverInterruptedRecordings()
         cleanupOldRecordings()
+        applyHistoryRetention()
+        observeActivationForHistoryRetention()
         setupRecorderCallbacks()
         observeBackgroundExit()
         KeyboardDictation.shared.observeKeyboard()
@@ -766,6 +770,8 @@ class AppState: ObservableObject {
                     }
                 }
 
+                // Deleted meanwhile (by hand or by Delete History After), or moved.
+                guard let index = transcriptionHistory.firstIndex(where: { $0.id == transcriptionID }) else { return }
                 transcriptionHistory[index].text = text
                 transcriptionHistory[index].postProcessedText = processedText
                 transcriptionHistory[index].modeName = mode.name
@@ -792,7 +798,13 @@ class AppState: ObservableObject {
         return dir.appendingPathComponent("history.json")
     }
 
+    /// Writes the history and re-applies Delete History After (see AppState+HistoryRetention.swift).
     func saveHistory() {
+        writeHistory()
+        applyHistoryRetention()
+    }
+
+    func writeHistory() {
         do {
             let data = try JSONEncoder().encode(transcriptionHistory)
             try data.write(to: historyFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

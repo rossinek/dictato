@@ -53,6 +53,7 @@ xcodebuild -project Dictascade.xcodeproj -scheme Dictascade -destination 'platfo
 6. Result is inserted at the cursor via `PasteService`: clipboard + CGEvent Cmd+V, or Unicode typing (`KeyboardTyper`) for Chromium 155–156 browsers and apps set to "Type", or layout key codes (`KeyLayoutMap`) for apps set to "Type Keys" (see docs/automatic-paste.md)
 7. Model is unloaded from RAM after transcription (Whisper is held first, 60 s by default, see below)
 8. Transcription is saved to history
+9. Settings → History → Delete History After (`HistoryRetention`, `historyRetention`: 10 min … 30 days, Never (default)) deletes entries older than the period, with their audio (`AppState.applyHistoryRetention`): at launch, after every `saveHistory`, when the setting changes (asks first if entries would go at once), after wake, and by a timer set for the next entry to expire. Counts from `Transcription.date` (saved after the transcription). The pure planner is unit-tested (`HistoryRetentionTests`); the same file is copied to the iOS app.
 
 #### Model Management
 - Models are **not auto-downloaded** at launch. The user downloads models explicitly from Settings.
@@ -95,6 +96,7 @@ macos/Dictascade/
 │   └── GlobalShortcut.swift      # KeyboardShortcuts.Name definition
 ├── Models/
 │   ├── Transcription.swift       # Codable data model
+│   ├── HistoryRetention.swift    # Delete History After periods + expiry planner (pure, copied to iOS)
 │   └── TranscriptionMode.swift   # Mode with engine selection
 └── Resources/
     ├── Info.plist                 # LSUIElement=YES, mic usage description
@@ -166,6 +168,8 @@ xcodebuild -project Dictascade.xcodeproj -scheme Dictascade -destination 'generi
 8a. Volume Down pressed twice within 0.7 s stops the recording too, also on a locked phone (`VolumeButtonStopControl`, Settings → After Recording → Stop with Volume Down Twice, `stopWithVolumeDown`, on by default; same `.headset` trigger as AirPods). While recording the buttons change the call volume, which never goes below ~0.05, so at the bottom a press doesn't change `outputVolume` and KVO sees nothing. Presses come from the private `AVSystemController` notification `SystemVolumeDidChange` (`Reason` `ExplicitVolumeChange`, one per press, also at a limit; each press arrives under both subscribed names with the same `SequenceNumber` — two real presses can be 77 ms apart at the same volume). It is posted in our process only once an `MPVolumeView` exists, so one is created on activation; its slider puts the volume back before the stop. KVO is the fallback when no notification follows a change. Private API: re-check on every iOS update.
 9. Notifications: "Recording didn't start" (lock screen control refused, see below) and "Transcript ready" per Settings → After Recording → Transcript Notification (`transcriptNotification`: Off, After AirPods Stop (default) — only recordings stopped with the mute gesture (`StopTrigger.headset`, passed to `startAutoTranscription` as `stoppedWithHeadset`, not persisted) — or Always) (Hide While Dictascade Is Open, `hideTranscriptNotificationInForeground`, on by default: `willPresent` returns no options for it in the foreground). Settings → After Recording → Show Transcript in Notifications (`showTranscriptInNotifications`, on by default) — off keeps the title but the body is "Tap to open Dictascade.", and the transcribed Live Activity gets no `transcriptPreview` in its content state (shows "Transcript ready"); `userInfo` holds only the recording ID. It exists to run a shortcut after a stop on a locked phone: an iOS 27 Shortcuts automation "When a notification is received" from Dictascade filtered on the title runs while locked (tested with a Siri-started recording stopped by AirPods), and Get Recording in it returns the transcript. A shortcut that loops on Is Recording works from Control Center or the Shortcuts app, but Siri ends a shortcut that keeps waiting.
 
+10. Settings → History → Delete History After (`HistoryRetention`, same file as macOS; `historyRetention`, Never by default) deletes transcriptions and untranscribed recordings (failed or not yet transcribed, interrupted ones included) older than the period, with their audio (`AppState+HistoryRetention.swift`). The clock starts at `Transcription.addedAt` (when the transcript entered History; `date` is the recording's start, used for older entries and transcribed files) or, without a transcription, `Recording.stoppedAt` (set whenever the status leaves recording/paused, including the crash repair; `date + duration` for older recordings). Skipped while in use (recording, transcribing, auto-transcription, re-transcription, open recording sheet — rechecked a minute later). Applied at launch (an intent's launch too), after every `saveHistory`/`saveRecordings`, when the setting changes (asks first if entries would go at once), on `didBecomeActive`, and by a timer for the next expiry, which runs only while the process does (the app exits when idle in the background). Deleting also ends the recording's lock screen Live Activity; the transcribed Live Activity is dismissed after at most the period (never over 1 h), and a tap on a deleted one opens History. Delivered notifications are left as they are (Show Transcript in Notifications off keeps text out of them).
+
 #### Dictation keyboard (`DictascadeKeyboard` extension)
 "Globe = Record": with the keyboard list set to "your keyboard + Dictascade", the globe switches to the dictation keyboard, which starts recording at once (`viewDidAppear`); tap anywhere or the red button stops, Parakeet transcribes (in the app, see below), `textDocumentProxy.insertText` types at the cursor and `advanceToNextInputMode()` brings the system keyboard back; ✕ discards and returns. Settings → Dictation Keyboard (`KeyboardSetupView`) explains the setup and shows whether the keyboard is added (global `AppleKeyboards` defaults, undocumented) and the model shared. One fixed configuration: the model selected in the app, language auto-detect, vocabulary, no modes or LLM post-processing.
 - **The app records for the keyboard** (`KeyboardDictation` in the app, `KeyboardLink` in `Shared/`, `HostApp` in the keyboard): the extension's memory limit is too small for Parakeet on an iPhone 13 (jetsam on almost every use), so the app owns the microphone and the model and the keyboard is a remote. The keyboard UI is unchanged.
@@ -192,6 +196,7 @@ ios/Dictascade/
 │   ├── AppState.swift            # Central state, FluidAudio lifecycle, history, modes
 │   ├── AppState+Recordings.swift # Recording lifecycle, recovery, Live Activity, transcribeRecording
 │   ├── AppState+AutoTranscription.swift # Transcribe after stop in the background, keep-alive, copy
+│   ├── AppState+HistoryRetention.swift # Delete History After (transcriptions + untranscribed recordings)
 │   └── AppIntents.swift          # Shortcuts: Start/Stop/Get/Transcribe Recording, RecordingEntity, Transcribe File
 ├── UI/
 │   ├── HomeView.swift            # Main screen: record button, mode pills, result sheet
@@ -201,6 +206,7 @@ ios/Dictascade/
 │   └── SettingsView.swift        # API keys, modes config, model picker
 ├── Models/
 │   ├── Recording.swift           # Recording metadata (id, name, date, duration, file, status, mode)
+│   ├── HistoryRetention.swift    # Delete History After periods + expiry planner (copy of macOS's)
 │   ├── Transcription.swift       # Codable data model (shared with macOS) + recordingID
 │   └── TranscriptionMode.swift   # Mode definition (shared with macOS)
 ├── Services/

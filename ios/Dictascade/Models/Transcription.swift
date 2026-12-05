@@ -9,12 +9,19 @@ struct Transcription: Identifiable, Codable {
     var audioFileName: String?
     /// Set when this is the transcription of a `Recording`.
     var recordingID: UUID?
+    /// When the transcript of a recording entered History (`date` is the
+    /// recording's start). Delete History After counts from here; nil for entries
+    /// made before this was added and for transcribed files (`date` is used).
+    var addedAt: Date?
 
     enum CodingKeys: String, CodingKey {
-        case id, text, date, modeName, postProcessedText, audioFileName, recordingID
+        case id, text, date, modeName, postProcessedText, audioFileName, recordingID, addedAt
     }
 
-    init(text: String, postProcessedText: String? = nil, modeName: String? = nil, audioFileName: String? = nil, recordingID: UUID? = nil, date: Date = Date()) {
+    /// Start of the Delete History After clock.
+    var retentionStart: Date { addedAt ?? date }
+
+    init(text: String, postProcessedText: String? = nil, modeName: String? = nil, audioFileName: String? = nil, recordingID: UUID? = nil, date: Date = Date(), addedAt: Date? = nil) {
         self.id = UUID()
         self.text = text
         self.date = date
@@ -22,6 +29,7 @@ struct Transcription: Identifiable, Codable {
         self.postProcessedText = postProcessedText
         self.audioFileName = audioFileName
         self.recordingID = recordingID
+        self.addedAt = addedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -33,5 +41,6 @@ struct Transcription: Identifiable, Codable {
         postProcessedText = try container.decodeIfPresent(String.self, forKey: .postProcessedText)
         audioFileName = try container.decodeIfPresent(String.self, forKey: .audioFileName)
         recordingID = try container.decodeIfPresent(UUID.self, forKey: .recordingID)
+        addedAt = try container.decodeIfPresent(Date.self, forKey: .addedAt)
     }
 }
