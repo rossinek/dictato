@@ -25,6 +25,10 @@ struct RecordingAttributes: ActivityAttributes {
         var duration: TimeInterval?
         /// Tapping the transcript copies it (Copy Transcript is on).
         var copiesOnTap: Bool?
+        /// While transcribing: when it started and when it should be done (an
+        /// estimate), for the ring that fills in the meantime.
+        var transcriptionStart: Date?
+        var transcriptionEstimatedEnd: Date?
 
         enum Phase: String, Codable, Hashable {
             case transcribing, transcribed

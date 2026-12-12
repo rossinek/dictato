@@ -382,9 +382,11 @@ extension AppState {
         let rawText: String
         #if DEBUG
         // Simulator testing: launch with `-mockTranscript "Some text"` to skip the
-        // model (the simulator records silence).
+        // model (the simulator records silence); `mockTranscriptDelay` (seconds,
+        // default 1) keeps "Transcribing…" on screen longer.
         if let mock = UserDefaults.standard.string(forKey: "mockTranscript") {
-            try await Task.sleep(for: .seconds(1))
+            let delay = UserDefaults.standard.double(forKey: "mockTranscriptDelay")
+            try await Task.sleep(for: .seconds(delay > 0 ? delay : 1))
             rawText = mock
         } else {
             rawText = try await transcribeSamples(samples, with: asrManager)

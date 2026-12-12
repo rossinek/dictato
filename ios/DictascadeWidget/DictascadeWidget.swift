@@ -36,63 +36,71 @@ struct RecordingLiveActivity: Widget {
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
-                // Leading and trailing sit beside the camera, the bottom spans the
-                // width: indicator and time on top, name and the button below.
+                // One low row beside the camera in every phase, like the lock
+                // screen: the app on the left (it opens the app), the phase on
+                // the right — time and stop while recording (all of it stops),
+                // then only a spinner, then the copy icon.
                 DynamicIslandExpandedRegion(.leading) {
-                    IslandIndicator(state: context.state)
+                    AppButton(size: 40)
                         .frame(maxHeight: .infinity)
-                        .padding(.leading, 10)
+                        .padding(.leading, 6)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     Group {
-                        if context.state.phase == nil {
-                            ElapsedTime(state: context.state, alignment: .trailing)
-                                .font(.title2.weight(.semibold))
-                                .foregroundStyle(.red)
+                        switch context.state.phase {
+                        case nil:
+                            StopArea {
+                                HStack(spacing: 12) {
+                                    ElapsedTime(state: context.state, alignment: .trailing)
+                                        .font(.headline.weight(.semibold))
+                                        .foregroundStyle(context.state.pausedAt != nil ? .yellow : .red)
+                                        // Room for "888:88" (17 pt: 59 pt).
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                        .frame(width: 62, alignment: .trailing)
+                                    StopIcon(size: 26)
+                                }
+                            }
+                        // Just the icon in the stop's place (no label in the island).
+                        case .transcribing:
+                            Spinner(state: context.state, size: 24)
+                        case .transcribed:
+                            CopyIcon(size: 26)
                         }
                     }
-                    // Fill the region so the time ends where the Stop button does.
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-                    .padding(.trailing, 10)
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(context.attributes.recordingName)
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                            Text(islandSubtitle(context))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                        Spacer(minLength: 0)
-                        if context.state.phase == nil {
-                            StopButton(size: 40)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.top, 4)
+                    .frame(maxHeight: .infinity)
+                    .padding(.trailing, 8)
                 }
             } compactLeading: {
-                IslandIndicator(state: context.state, compact: true)
-            } compactTrailing: {
                 if context.state.phase == nil {
+                    RecordingIndicator(isPaused: context.state.pausedAt != nil, compact: true)
+                        .padding(.leading, 4)
+                } else {
+                    AppGlyph(size: 18)
+                        .padding(.leading, 4)
+                }
+            } compactTrailing: {
+                switch context.state.phase {
+                case nil:
                     ElapsedTime(state: context.state, alignment: .trailing)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.red)
                         .frame(maxWidth: 52)
-                } else {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(.secondary)
+                case .transcribing:
+                    Spinner(state: context.state, size: 13)
+                case .transcribed:
+                    CopyIcon(size: 16)
                 }
             } minimal: {
-                Circle()
-                    .fill(.red)
-                    .frame(width: 10, height: 10)
+                if context.state.phase == nil {
+                    Circle()
+                        .fill(.red)
+                        .frame(width: 10, height: 10)
+                } else {
+                    Spinner(state: context.state, size: 13)
+                }
             }
-            .keylineTint(.red)
+            .keylineTint(context.state.phase == nil ? .red : .white.opacity(0.3))
         }
     }
 }
@@ -100,31 +108,6 @@ struct RecordingLiveActivity: Widget {
 /// The transcribed activity is ended, so it shows only on the lock screen.
 private func transcriptURL(_ context: ActivityViewContext<RecordingAttributes>) -> URL? {
     URL(string: "dictascade://copy?id=\(context.attributes.recordingID)")
-}
-
-private func islandSubtitle(_ context: ActivityViewContext<RecordingAttributes>) -> String {
-    switch context.state.phase {
-    case nil: return context.state.pausedAt != nil ? "Paused" : context.attributes.modeName
-    case .transcribing: return "Transcribing…"
-    case .transcribed: return context.state.transcriptPreview ?? "Transcript ready"
-    }
-}
-
-/// Waveform while recording, a pulsing text bubble while transcribing.
-private struct IslandIndicator: View {
-    let state: RecordingAttributes.ContentState
-    var compact = false
-
-    var body: some View {
-        if state.phase == nil {
-            RecordingIndicator(isPaused: state.pausedAt != nil, compact: compact)
-        } else {
-            Image(systemName: "text.bubble")
-                .font(compact ? .caption.weight(.bold) : .title2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .symbolEffect(.pulse, options: .repeating)
-        }
-    }
 }
 
 private struct LockScreenView: View {
@@ -142,83 +125,102 @@ private struct LockScreenView: View {
     }
 
     private var recording: some View {
-        HStack(spacing: 14) {
-            RecordingIndicator(isPaused: context.state.pausedAt != nil)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(context.attributes.recordingName)
-                    .font(.headline)
-                    .lineLimit(1)
-                ElapsedTime(state: context.state)
-                    .font(.title.weight(.semibold))
-                    .foregroundStyle(.red)
-            }
-            Spacer(minLength: 8)
-            StopButton(size: 52)
-        }
-        .padding(16)
+        RecordingRow(state: context.state, iconSize: 52, stopSize: 30, timeFont: .title3, timeWidth: 72)
+            .padding(16)
     }
 
     private var transcribing: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "text.bubble")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .symbolEffect(.pulse, options: .repeating)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(context.attributes.recordingName)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text("Transcribing…")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
+        HStack(spacing: 12) {
+            AppButton(size: 52)
             Spacer(minLength: 0)
+            PhaseStatus(text: "Transcribing…", font: .title3, slot: 30) {
+                Spinner(state: context.state, size: 26)
+            }
         }
         .padding(16)
     }
 
+    /// The whole card copies (`widgetURL`), so the icon here is not a link.
     private var transcribed: some View {
-        HStack(alignment: .center, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(context.attributes.recordingName)
-                        .lineLimit(1)
-                    if let duration = context.state.duration {
-                        Text(Duration.seconds(duration).formatted(.time(pattern: .minuteSecond)))
-                            .foregroundStyle(.secondary)
+        HStack(spacing: 12) {
+            AppIcon(size: 52)
+            // nil when Notification Body is Private.
+            if let preview = context.state.transcriptPreview {
+                Text(preview)
+                    .font(.subheadline)
+                    .foregroundStyle(.white)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if context.state.copiesOnTap != false {
+                    CopyIcon(size: 30)
+                        .padding(.horizontal, 4)
+                }
+            } else {
+                Spacer(minLength: 0)
+                PhaseStatus(text: "Transcript ready", font: .title3, slot: 30) {
+                    if context.state.copiesOnTap != false {
+                        CopyIcon(size: 30)
                     }
                 }
-                .font(.subheadline.weight(.semibold))
-                // nil when Notification Body is Private.
-                if let preview = context.state.transcriptPreview {
-                    Text(preview)
-                        .font(.subheadline)
-                        .lineLimit(3)
-                } else {
-                    Text("Transcript ready")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 8)
-            if context.state.copiesOnTap != false {
-                CopyBadge()
             }
         }
         .padding(16)
     }
 }
 
-/// Shows that tapping the transcript copies it (the tap opens the app, which
-/// copies: iOS refuses the pasteboard to the widget extension and to the app in
-/// the background).
-private struct CopyBadge: View {
+/// A phase's status on the right of the row, where the time and stop are while
+/// recording: a label and an icon in the stop icon's place.
+private struct PhaseStatus<Icon: View>: View {
+    let text: String
+    let font: Font
+    /// The stop icon's size.
+    let slot: CGFloat
+    @ViewBuilder let icon: Icon
+
     var body: some View {
-        Image(systemName: "doc.on.doc")
-            .font(.title3.weight(.semibold))
+        HStack(spacing: 12) {
+            Text(text)
+                .font(font.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            icon
+                .frame(width: slot, height: slot)
+                .padding(.horizontal, 4)
+        }
+    }
+}
+
+/// A faint ring that fills while transcribing, up to the estimated end, then
+/// stays full. A spinner can't turn in a Live Activity (`ProgressView()` and
+/// symbol effects stand still there); only timer views move on their own.
+private struct Spinner: View {
+    let state: RecordingAttributes.ContentState
+    /// The ring's diameter.
+    var size: CGFloat = 24
+
+    var body: some View {
+        let start = state.transcriptionStart ?? .now
+        let end = max(state.transcriptionEstimatedEnd ?? start.addingTimeInterval(3), start.addingTimeInterval(0.5))
+        ProgressView(timerInterval: start...end, countsDown: false,
+                     label: { EmptyView() }, currentValueLabel: { EmptyView() })
+            .progressViewStyle(.circular)
+            .tint(.white)
+            .frame(width: size, height: size)
+            .accessibilityLabel("Transcribing")
+    }
+}
+
+/// Tapping the transcript copies it (the tap opens the app, which copies: iOS
+/// refuses the pasteboard to the widget extension and to the app in the
+/// background). Drawn like the stop icon.
+private struct CopyIcon: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image(systemName: "doc.on.doc.fill")
+            .font(.system(size: size * 0.8, weight: .semibold))
             .foregroundStyle(.white)
-            .frame(width: 52, height: 52)
-            .background(.white.opacity(0.2), in: .circle)
+            .frame(width: size, height: size)
             .accessibilityLabel("Copy Transcript")
     }
 }
@@ -240,32 +242,128 @@ private struct ElapsedTime: View {
 private struct RecordingIndicator: View {
     let isPaused: Bool
     var compact = false
+    var small = false
 
     var body: some View {
         Image(systemName: isPaused ? "pause.fill" : "waveform")
-            .font(compact ? .caption.weight(.bold) : .title2.weight(.semibold))
+            .font(compact ? .caption.weight(.bold) : small ? .title3.weight(.semibold) : .title2.weight(.semibold))
             .foregroundStyle(isPaused ? .yellow : .red)
             .symbolEffect(.variableColor.iterative.reversing, options: .repeating, isActive: !isPaused)
     }
 }
 
-/// Stops in the app without opening it (`StopRecordingActivityIntent`).
-private struct StopButton: View {
-    let size: CGFloat
+/// `[app]  …  0:03 [stop]`: the whole row stops, only the app button on
+/// the left opens the app. The root is a ZStack: a Button as the lock screen
+/// view's root renders an empty card.
+private struct RecordingRow: View {
+    let state: RecordingAttributes.ContentState
+    let iconSize: CGFloat
+    let stopSize: CGFloat
+    let timeFont: Font
+    /// Room for "00:00" (the timer otherwise takes all free width).
+    let timeWidth: CGFloat
 
     var body: some View {
-        Button(intent: StopRecordingActivityIntent()) {
-            ZStack {
-                Circle()
-                    .fill(.white.opacity(0.2))
-                RoundedRectangle(cornerRadius: size * 0.08)
-                    .fill(.red)
-                    .frame(width: size * 0.36, height: size * 0.36)
+        let isPaused = state.pausedAt != nil
+        ZStack(alignment: .leading) {
+            StopArea {
+                HStack(spacing: 12) {
+                    // Room for the app button laid over the stop area.
+                    Color.clear.frame(width: iconSize, height: iconSize)
+                    Spacer(minLength: 0)
+                    ElapsedTime(state: state, alignment: .trailing)
+                        .font(timeFont.weight(.semibold))
+                        .foregroundStyle(isPaused ? .yellow : .red)
+                        // Not fixedSize(): a timer text with it renders an empty card.
+                        // Room for "888:88" (17 pt: 59 pt, 20 pt: 68 pt).
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(width: timeWidth, alignment: .trailing)
+                    StopIcon(size: stopSize)
+                        .padding(.horizontal, 4)
+                }
             }
-            .frame(width: size, height: size)
+            AppButton(size: iconSize)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Stop Recording")
     }
 }
 
+/// Stops in the app without opening it (`StopRecordingActivityIntent`); the
+/// whole content is the button. Inactive, the content is shown as it is.
+private struct StopArea<Content: View>: View {
+    var active = true
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if active {
+            Button(intent: StopRecordingActivityIntent()) {
+                content.contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop Recording")
+        } else {
+            content
+        }
+    }
+}
+
+/// The stop glyph alone: no button shape, the whole card is the button.
+private struct StopIcon: View {
+    let size: CGFloat
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+            .fill(.red.gradient)
+            .frame(width: size, height: size)
+            .shadow(color: .red.opacity(0.55), radius: size * 0.35)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Opens the app without stopping: the app icon, small.
+private struct AppButton: View {
+    let size: CGFloat
+
+    var body: some View {
+        Link(destination: URL(string: "dictascade://open")!) {
+            AppIcon(size: size)
+        }
+        .accessibilityLabel("Open Dictascade")
+    }
+}
+
+/// The app icon, drawn (a widget can't show the app's own icon).
+private struct AppIcon: View {
+    let size: CGFloat
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+            .fill(LinearGradient(
+                colors: [Color(.displayP3, red: 0.105, green: 0.105, blue: 0.105),
+                         Color(.displayP3, red: 0.111, green: 0.086, blue: 0.239)],
+                startPoint: .top, endPoint: .bottom))
+            .overlay {
+                AppGlyph(size: size * 0.5)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                    .strokeBorder(.white.opacity(0.18), lineWidth: 0.75)
+            }
+            .frame(width: size, height: size)
+    }
+}
+
+/// The app icon's mark alone, in its colors.
+private struct AppGlyph: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image("dictascade")
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(LinearGradient(
+                colors: [Color(.displayP3, red: 0.385, green: 0.726, blue: 0.797),
+                         Color(.displayP3, red: 0.136, green: 0.257, blue: 0.454)],
+                startPoint: .top, endPoint: .bottom))
+            .accessibilityHidden(true)
+    }
+}

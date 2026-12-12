@@ -120,7 +120,25 @@ extension AppState {
         state.pausedAt = .now
         state.phase = .transcribing
         state.duration = recording.duration
+        state.transcriptionStart = .now
+        state.transcriptionEstimatedEnd = .now.addingTimeInterval(estimatedTranscriptionTime(for: recording))
         await activity.update(.init(state: state, staleDate: nil))
+    }
+
+    /// How long the transcription should take, for the Live Activity's ring.
+    /// Parakeet takes ~0.15 s for 10 s of audio on an iPhone 15 Pro; loading the
+    /// model and LLM post-processing cost more, so the ring rather fills a bit
+    /// late than waits full.
+    private func estimatedTranscriptionTime(for recording: Recording) -> TimeInterval {
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "mockTranscript") != nil {
+            let delay = UserDefaults.standard.double(forKey: "mockTranscriptDelay")
+            return delay > 0 ? delay : 1
+        }
+        #endif
+        var seconds = 1.5 + recording.duration * 0.03
+        if !isModelLoaded { seconds += 4 }
+        return seconds
     }
 
     /// Shows the beginning of the transcript (or only "Transcript ready" when
