@@ -147,4 +147,17 @@ final class ModelCacheTests: XCTestCase {
         XCTAssertEqual(makeCache().backupSize(), 0)
         XCTAssertEqual(makeCache().restore(), .init())
     }
+
+    func testFindsCompiledWeightsBySize() throws {
+        let cpu = "26B1/ENC/A.bundle/H15S.bundle/main/main_bnns/bnns_program.bnnsir"
+        let gpu = "26B1/ENC/B.bundle/H15S.bundle/main/main_mps_graph/main_mps_graph.mpsgraphpackage/resources.bin"
+        try write(String(repeating: "c", count: 1_010), to: cpu, in: cacheURL)
+        try write(String(repeating: "g", count: 999), to: gpu, in: cacheURL)
+        try write(String(repeating: "x", count: 1_000), to: "26B1/ENC/C.tmp.1_2.bundle/main/main_bnns/bnns_program.bnnsir", in: cacheURL)
+        try write(String(repeating: "o", count: 500), to: "26B1/OTHER/D.bundle/main/main_bnns/bnns_program.bnnsir", in: cacheURL)
+        try write(String(repeating: "b", count: 1_000), to: "26B9/ENC/E.bundle/main/main_bnns/bnns_program.bnnsir", in: cacheURL)
+
+        let found = makeCache().compiledWeightFiles(sizedLike: 1_000).map { $0.resolvingSymlinksInPath().path }
+        XCTAssertEqual(found, [cpu, gpu].map { cacheURL.appendingPathComponent($0).resolvingSymlinksInPath().path })
+    }
 }

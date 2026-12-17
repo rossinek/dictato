@@ -75,7 +75,7 @@ enum WhisperAcceleration: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .hybrid: "Hybrid"
-        case .neuralEngine: "Neural Engine only"
+        case .neuralEngine: "CPU and Neural Engine"
         case .gpu: "GPU only"
         }
     }
@@ -83,11 +83,11 @@ enum WhisperAcceleration: String, CaseIterable, Identifiable {
     var summary: String {
         switch self {
         case .hybrid:
-            "Starts on the Neural Engine, then switches to the GPU once it has warmed up in the background."
+            "Starts with the encoder on the CPU, then moves it to the GPU once it has warmed up in the background. The decoder runs on the Neural Engine."
         case .neuralEngine:
-            "Runs entirely on the Neural Engine."
+            "The encoder runs on the CPU, the decoder on the Neural Engine. The encoder is too large for the Neural Engine."
         case .gpu:
-            "Runs entirely on the GPU."
+            "Runs the encoder and the decoder on the GPU."
         }
     }
 
@@ -97,9 +97,9 @@ enum WhisperAcceleration: String, CaseIterable, Identifiable {
             ["Never waits for the GPU warm-up: ~1.6 s for the first recording",
              "~1 s for following recordings in a dictation session"]
         case .neuralEngine:
-            ["Lowest power use — best on battery",
-             "Leaves the GPU free for other apps (games, video)",
-             "Lowest memory use"]
+            ["Leaves the GPU free for other apps (games, video)",
+             "Lowest memory use: the encoder is read from disk, not copied to the GPU",
+             "No warm-up"]
         case .gpu:
             ["~1 s per recording once warmed up",
              "No second encoder copy in memory during warm-up"]
@@ -110,12 +110,23 @@ enum WhisperAcceleration: String, CaseIterable, Identifiable {
         switch self {
         case .hybrid:
             ["Two encoder copies in memory for ~6 s while the GPU warms up",
-             "Higher power use than the Neural Engine"]
+             "Keeps an encoder copy in GPU memory while Whisper is held"]
         case .neuralEngine:
-            ["Slowest: ~1.5 s per recording, also in dictation sessions"]
+            ["Slowest: ~1.5 s per recording, also in dictation sessions",
+             "Uses several CPU cores for ~1.2 s per recording"]
         case .gpu:
             ["Each load needs a ~5 s warm-up: a recording shorter than ~6 s waits up to ~5 s for it",
-             "Higher power use than the Neural Engine"]
+             "Keeps the encoder in GPU memory while Whisper is held"]
+        }
+    }
+
+    /// Where Core ML keeps the compiled encoder each setting uses, in the order needed:
+    /// the CPU program first, the GPU graph for the copy loaded after it.
+    fileprivate var compiledEncoderPaths: [String] {
+        switch self {
+        case .hybrid: ["/main_bnns/", "/main_mps_graph/"]
+        case .neuralEngine: ["/main_bnns/"]
+        case .gpu: ["/main_mps_graph/"]
         }
     }
 
@@ -465,6 +476,12 @@ class ModelManager: ObservableObject {
                 throw ModelError.modelFilesNotFound(.whisperKit)
             }
             await CompiledModelCacheGuard.shared.restore()
+            // Runs while the model loads and the user speaks: the first encode then finds
+            // the compiled encoder in memory instead of reading it page by page.
+            await CompiledModelCacheGuard.shared.prefetch(
+                compiledWeightsOf: modelFolder.appendingPathComponent("AudioEncoder.mlmodelc/weights/weight.bin"),
+                matching: acceleration.compiledEncoderPaths
+            )
             let start = CFAbsoluteTimeGetCurrent()
             let kit = try await WhisperKit(
                 WhisperKitConfig(
@@ -515,7 +532,7 @@ class ModelManager: ObservableObject {
     }
 
     /// Loads Whisper shortly after launch and transcribes 2 s of noise, so the first
-    /// dictation does not pay one-time costs: after a new build/install the first ANE
+    /// dictation does not pay one-time costs: after a new build/install the first CPU
     /// encode takes ~4 s, the first GPU load ~2 s and the first GPU decode ~1.5 s. The model is then held like after a transcription.
     func warmUpWhisperAtLaunch() {
         guard isDownloaded(.whisperKit) else { return }
@@ -597,8 +614,8 @@ class ModelManager: ObservableObject {
 
     /// Loads a second copy of the encoder on the GPU and swaps it in once its first
     /// encode (~5 s of MPS graph specialization, paid on every load) is done. Until
-    /// then the ANE encoder serves transcriptions, so short recordings never wait.
-    /// Warm GPU encode: ~0.7 s vs ~1.15 s on the ANE.
+    /// then the CPU encoder serves transcriptions, so short recordings never wait.
+    /// Warm GPU encode: ~0.7 s vs ~1.2 s on the CPU.
     private func warmGPUEncoder(modelFolder: URL) {
         gpuEncoderTask?.cancel()
         gpuEncoderTask = Task {
@@ -621,7 +638,7 @@ class ModelManager: ObservableObject {
                 installPendingGPUEncoder()
             } catch is CancellationError {
             } catch {
-                log.error("Whisper: GPU encoder warm-up failed, staying on ANE: \(error)")
+                log.error("Whisper: GPU encoder warm-up failed, staying on the CPU: \(error)")
             }
             // A cancelled task may already have been replaced by a newer one.
             if !Task.isCancelled {
@@ -643,7 +660,7 @@ class ModelManager: ObservableObject {
         _ = try await encoder.encodeFeatures(features)
     }
 
-    /// Swaps encoders only between transcriptions; the ANE encoder is then released.
+    /// Swaps encoders only between transcriptions; the CPU encoder is then released.
     private func installPendingGPUEncoder() {
         guard !isWhisperTranscribing, let encoder = pendingGPUEncoder, let kit = whisperKit else { return }
         kit.audioEncoder = encoder
@@ -803,7 +820,7 @@ class ModelManager: ObservableObject {
         }
 
         installPendingGPUEncoder()
-        let encoderUnit = isWhisperEncoderOnGPU ? "GPU" : "ANE"
+        let encoderUnit = isWhisperEncoderOnGPU ? "GPU" : "CPU"
         isWhisperTranscribing = true
         defer {
             isWhisperTranscribing = false

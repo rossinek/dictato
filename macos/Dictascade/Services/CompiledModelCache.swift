@@ -107,6 +107,19 @@ struct CompiledModelCache {
         return report
     }
 
+    /// Core ML's compiled copies of a model's weights for the current OS build: files
+    /// within `tolerance` of the source `weight.bin` size (either way), e.g. the CPU program
+    /// (`main_bnns/bnns_program.bnnsir`) and the GPU graph's `resources.bin`. Bundles
+    /// still being written (`.tmp.` in the path) are skipped. Largest first.
+    func compiledWeightFiles(sizedLike weightBytes: Int64, tolerance: Double = 0.02) -> [URL] {
+        let build = cache.appendingPathComponent(osBuild, isDirectory: true)
+        let range = Int64(Double(weightBytes) * (1 - tolerance))...Int64(Double(weightBytes) * (1 + tolerance))
+        return regularFiles(in: build)
+            .filter { range.contains($0.value.size) && !$0.key.contains(".tmp.") }
+            .sorted { $0.value.size != $1.value.size ? $0.value.size > $1.value.size : $0.key < $1.key }
+            .map { build.appendingPathComponent($0.key) }
+    }
+
     func removeBackup() {
         try? fileManager.removeItem(at: backup)
     }

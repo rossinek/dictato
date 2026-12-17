@@ -53,6 +53,62 @@ actor CompiledModelCacheGuard {
         }
     }
 
+    /// Reads Core ML's compiled copies of a model's weights into the page cache, in the
+    /// background. Core ML maps them and reads them by page faults during the first
+    /// prediction: when macOS has evicted them (memory pressure), Whisper's first encode
+    /// after a load took 3.5–3.9 s instead of ~1.2 s, while one sequential read takes
+    /// 0.2–0.5 s. The pages stay reclaimable; nothing is held by the app.
+    /// `includes` picks files by path (e.g. CPU program vs GPU graph), in that order.
+    func prefetch(compiledWeightsOf weights: URL, matching includes: [String]) {
+        guard let cache,
+              let size = (try? weights.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return }
+        let files = cache.compiledWeightFiles(sizedLike: Int64(size))
+        let ordered = includes.flatMap { part in files.filter { $0.path.contains(part) } }
+        guard !ordered.isEmpty else {
+            log.notice("Prefetch: no compiled weights found for \(weights.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent, privacy: .public)")
+            return
+        }
+        Task.detached(priority: .userInitiated) {
+            for file in ordered { Self.prefetch(file) }
+        }
+    }
+
+    private nonisolated static func prefetch(_ file: URL) {
+        let start = CFAbsoluteTimeGetCurrent()
+        let fd = open(file.path, O_RDONLY)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_size > 0 else { return }
+        let size = Int(info.st_size)
+        let resident = residentFraction(fd: fd, size: size)
+        let chunk = 8 << 20
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: chunk, alignment: 16_384)
+        defer { buffer.deallocate() }
+        var total = 0
+        while true {
+            let count = read(fd, buffer, chunk)
+            if count <= 0 { break }
+            total += count
+        }
+        log.notice("""
+            Prefetch: read \(total >> 20, privacy: .public) MB of \
+            \(file.deletingLastPathComponent().lastPathComponent, privacy: .public)/\(file.lastPathComponent, privacy: .public) \
+            (\(resident.map { String(format: "%.0f%%", $0 * 100) } ?? "?", privacy: .public) was in memory) in \
+            \(String(format: "%.2f", CFAbsoluteTimeGetCurrent() - start), privacy: .public) s
+            """)
+    }
+
+    /// Share of the file's pages in the page cache (mincore), for the log.
+    private nonisolated static func residentFraction(fd: Int32, size: Int) -> Double? {
+        guard let map = mmap(nil, size, PROT_READ, MAP_SHARED, fd, 0), map != MAP_FAILED else { return nil }
+        defer { munmap(map, size) }
+        let page = Int(getpagesize())
+        var pages = [CChar](repeating: 0, count: (size + page - 1) / page)
+        guard mincore(map, size, &pages) == 0 else { return nil }
+        return Double(pages.lazy.filter { $0 & 1 != 0 }.count) / Double(pages.count)
+    }
+
     /// Call after a model was loaded: copies what was compiled since the last backup.
     func scheduleBackUp() {
         guard CompiledModelCache.isEnabled else { return }
